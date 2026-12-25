@@ -1,0 +1,41 @@
+# Prebid Analytics AWS Lab
+
+## Goal
+Learn what a Tech Lead/Architect role asks for (AWS, TypeScript, React,
+C4, ADRs) by building a minimal Prebid analytics app with fake data.
+
+## Rules
+- Reply in Spanish; code and docs in English.
+- One step at a time; wait for my approval before continuing.
+- Do not add scope without asking. Verify facts, do not assume.
+- The real prebid-analytics project is read-only reference.
+  Never copy its data or .env files.
+- Documentation rule: every step, command, code or config we do together
+  must be written as a replayable lesson in Docs/Learn/NN-topic.md (English,
+  numbered per plan step, with the why of each part and the real expected
+  output). Write it in the same turn the step is done, before moving on.
+  Lessons must let another human, working with an AI, reproduce the lab.
+- Config and setup live in files in the repo (scripts, env files without
+  secrets, Dockerfiles), never only in chat. Lessons link to those files.
+- Save durable decisions to engram memory at the end of each step.
+- Commit after each completed task (small, one topic per commit, explicit
+  file paths, never secrets). Docs go in Docs/Learn (lessons), Docs/adr
+  (ADRs) and Docs/c4 (C4 diagrams in Mermaid).
+
+## Plan (each step ends with a short ADR and updated C4 diagram)
+0. Prerequisites (done)
+1. AWS Emulator in Docker + AWS CLI (done)
+2. S3 and DynamoDB, per-tenant data model
+3. TypeScript API
+4. CDK
+5. React dashboard
+6. ECS, RDS, failure testing
+7. Short stint on real AWS: IAM, VPC, KMS, costs
+
+## Current state
+- Windows, Docker 29.1.3, Node 24.24.0, Git 2.41, AWS CLI 2.44.8
+- Emulator runs from emulator/Dockerfile on 127.0.0.1:9297; helper scripts
+  emulator/run.ps1 and emulator/env.ps1; lesson in Docs/Learn/01-*.md.
+  `aws sts get-caller-identity` verified: account 000000000000.
+- ADR 0001 and C4 for step 1 done (Docs/adr, Docs/c4).
+- Next: step 2 (S3 and DynamoDB, per-tenant data model).
