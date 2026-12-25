@@ -12,8 +12,9 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
   Never copy its data or .env files.
 - Documentation rule: every step, command, code or config we do together
   must be written as a replayable lesson in Docs/Learn/NN-topic.md (English,
-  numbered per plan step, with the why of each part and the real expected
-  output). Write it in the same turn the step is done, before moving on.
+  numbered per plan step, with the why of each part and a description of the
+  expected result; real outputs are not captured because they vary per
+  environment). Write it in the same turn the step is done, before moving on.
   Lessons must let another human, working with an AI, reproduce the lab.
 - Config and setup live in files in the repo (scripts, env files without
   secrets, Dockerfiles), never only in chat. Lessons link to those files.

@@ -50,7 +50,7 @@ If a command is not found, install that tool and open a new terminal so `PATH` r
 docker info
 ```
 
-On Windows, Docker Desktop must run **Linux containers** (the default, WSL2 backend). The lab was run in Windows PowerShell; check yours with `$PSVersionTable.PSVersion`.
+On Windows, Docker Desktop must run **Linux containers** (see the [Docker Desktop Windows docs](https://docs.docker.com/desktop/setup/install/windows-install/) for the WSL2 backend and switching container type). The lab was run in Windows PowerShell; check yours with `$PSVersionTable.PSVersion`.
 
 Expected: it prints Docker engine details (server version, containers, images). If it errors with a connection failure, start Docker Desktop and wait until it reports running.
 
