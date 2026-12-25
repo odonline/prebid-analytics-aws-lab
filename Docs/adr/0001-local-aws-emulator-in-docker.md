@@ -21,7 +21,7 @@ Details:
 ## Consequences
 
 Positive:
-- No AWS account or cost for steps 1-6; same CLI/SDK code later runs on real AWS by removing the endpoint variable (step 7).
+- No AWS account or cost for steps 1-6; same CLI/SDK code later runs on real AWS by removing the variables set in `emulator/env.ps1` (step 7).
 - Reproducible: Dockerfile and scripts live in the repo.
 - Request signing is enforced, so the IAM-style credential flow is exercised.
 

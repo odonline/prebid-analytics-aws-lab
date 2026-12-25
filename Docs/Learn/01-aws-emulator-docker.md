@@ -17,6 +17,7 @@ Sources (official AWS Emulator user guide):
 | Tool | Version used |
 |------|--------------|
 | Windows | 10 Pro |
+| AWS Emulator | LTS, `latest` at build time (the version is not pinned; the startup log shows what you got, and a later build may behave differently) |
 | Docker | 29.1.3 |
 | AWS CLI | 2.44.8 |
 | Shell | PowerShell |
@@ -109,7 +110,9 @@ Notes:
 
 ## Step 5 - Point the AWS CLI at the emulator
 
-Wait until the first terminal shows the startup lines above (`ca_file` printed); the credentials and certificate must exist before the CLI can use them. Then use the second terminal. The commands are saved in [emulator/env.ps1](../../emulator/env.ps1), and this is what it sets:
+Wait until the first terminal shows the startup lines above (`ca_file` printed); the credentials and certificate must exist before the CLI can use them. Then open the second terminal and `cd` to the repo root (the script path below is relative).
+
+Warning: do not run any `aws` command in this terminal before `env.ps1`, or the CLI will use your real AWS credentials. The commands are saved in [emulator/env.ps1](../../emulator/env.ps1), and this is what it sets:
 
 ```powershell
 $env:AWS_ENDPOINT_URL = "https://127.0.0.1:9297"
@@ -180,7 +183,8 @@ If you see your own account ID, requests are going to real AWS: stop and recheck
 | `aws` cannot connect or reports a certificate error | Emulator not running, or `AWS_CA_BUNDLE` points to a missing file | `docker ps`; `Test-Path $env:AWS_CA_BUNDLE`; rerun `. .\emulator\env.ps1` |
 | `aws` shows your real account | Variables not set in this terminal | `Get-ChildItem Env:AWS_*`; rerun `. .\emulator\env.ps1` |
 | `Unable to find image 'aws-emulator'` | `run.ps1` run before the build | Do Step 2 (`docker build`), then run again |
-| Build or run fails with platform errors | Docker Desktop is using Windows containers | Switch Docker Desktop to Linux containers |
+| Build or run fails with platform errors | Docker Desktop is using Windows containers | `docker info --format '{{.OSType}}'` must print `linux`; if not, switch Docker Desktop to Linux containers |
+| Container runs but `ca.pem` is missing | The volume was not mounted or is not writable | `Get-ChildItem $env:USERPROFILE\.aws\emulator\9297`; check the `-v` path in `run.ps1` and that Docker Desktop can share your user folder |
 | Container exits with code 137 | Memory limit (2 GiB) exceeded | Raise `--memory` and `--memory-swap` in `run.ps1` |
 | Credentials stopped working after a restart | New credentials generated on each start | Restart the CLI terminal or rerun `. .\emulator\env.ps1` |
 
