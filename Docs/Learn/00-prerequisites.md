@@ -35,7 +35,12 @@ git version 2.41.0.windows.3
 aws-cli/2.44.8 Python/3.14.10 Windows/10 exe/AMD64
 ```
 
-If a command is not found, install that tool from its official site and open a new terminal so `PATH` refreshes.
+If a command is not found, install that tool and open a new terminal so `PATH` refreshes. Install pages (use the latest stable release; the lab was built with the versions above):
+
+- Docker Desktop: https://docs.docker.com/desktop/
+- Node.js (includes npm): https://nodejs.org/
+- Git: https://git-scm.com/downloads
+- AWS CLI v2: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
 
 ## Step 2 - Check that Docker is running
 
@@ -45,16 +50,20 @@ If a command is not found, install that tool from its official site and open a n
 docker info
 ```
 
-If it errors with a connection failure, start Docker Desktop and wait until it reports running.
+Expected: it prints Docker engine details (server version, containers, images). If it errors with a connection failure, start Docker Desktop and wait until it reports running.
 
-## Step 3 - Create the repo
+## Step 3 - Get the repo
+
+To follow the lab with the files already written:
 
 ```powershell
-git init prebid-analytics-aws-lab
+git clone https://github.com/odonline/prebid-analytics-aws-lab
 cd prebid-analytics-aws-lab
 ```
 
-The repo starts with a `README.md` and a `CLAUDE.md` holding the lab goal, rules and plan. Initial commit: `first commit`.
+Expected: the folder contains `README.md`, `CLAUDE.md`, `Docs/` and `emulator/` (more folders appear in later steps). `CLAUDE.md` holds the lab goal, rules and plan, and an AI assistant reads it automatically.
+
+To build your own copy from scratch instead, run `git init <your-folder>` and recreate each file by following the lessons.
 
 ## Lab rules to keep
 
