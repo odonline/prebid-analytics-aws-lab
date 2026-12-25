@@ -1,0 +1,15 @@
+# Local Claude Code settings (machine specific)
+.claude/settings.local.json
+
+# Secrets and local env files
+.env
+.env.*
+
+# Dependencies and build output (used from step 3)
+node_modules/
+dist/
+cdk.out/
+
+# OS and editor
+.DS_Store
+Thumbs.db
