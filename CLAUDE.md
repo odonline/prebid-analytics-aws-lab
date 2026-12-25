@@ -18,6 +18,10 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
 - Config and setup live in files in the repo (scripts, env files without
   secrets, Dockerfiles), never only in chat. Lessons link to those files.
 - Save durable decisions to engram memory at the end of each step.
+- Review gate: when a step is complete (lesson, ADR and C4 written), run
+  the `lesson-reviewer` agent (.claude/agents/lesson-reviewer.md) on it.
+  Fix every FAIL it reports, then commit. Do not start the next step until
+  it returns READY and I approve.
 - Commit after each completed task (small, one topic per commit, explicit
   file paths, never secrets). Docs go in Docs/Learn (lessons), Docs/adr
   (ADRs) and Docs/c4 (C4 diagrams in Mermaid).
