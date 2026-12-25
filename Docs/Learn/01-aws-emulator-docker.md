@@ -46,7 +46,7 @@ Why each part:
 - `EMULATOR_BIND_ADDRESS=0.0.0.0`: inside the container the emulator must listen on all addresses, or Docker cannot forward the port.
 - `ENTRYPOINT`: the port is passed later as `-p` on `docker run`.
 
-Avoid: a fixed x86_64 download, `EXPOSE`, or the `-b 0.0.0.0` flag. The official guide uses the form above.
+This matches the Dockerfile in the official guide (bind address through `EMULATOR_BIND_ADDRESS`, architecture picked with `uname -m`, no `EXPOSE`; the port is published in `docker run`).
 
 ## Step 2 - Build the image
 
@@ -76,6 +76,12 @@ docker run --rm --memory=2g --memory-swap=2g `
   -p "127.0.0.1:${port}:${port}" `
   -v "$env:USERPROFILE\.aws\emulator:/home/emulator/.aws/emulator" `
   aws-emulator -p $port
+```
+
+From the repo root you can run the saved script instead of pasting the block:
+
+```powershell
+.\emulator\run.ps1
 ```
 
 Why each flag:
@@ -146,7 +152,7 @@ Optional health check (in PowerShell type `curl.exe`, not `curl`):
 curl.exe -i --cacert "$env:USERPROFILE\.aws\emulator\9297\ca.pem" https://127.0.0.1:9297/__admin/health
 ```
 
-Expected: `HTTP/... 200` and body `ok`.
+Expected: `HTTP/... 200` and body `ok`. The URL appears in the startup log (`health_check_url`); the response is as documented in the official guide and was not captured here.
 
 ## Step 6 - Verify
 
@@ -173,6 +179,8 @@ If you see your own account ID, requests are going to real AWS: stop and recheck
 | `.ps1` script is blocked | PowerShell execution policy | `Get-ExecutionPolicy`; allow local scripts for your user, or paste the commands by hand |
 | `aws` cannot connect or reports a certificate error | Emulator not running, or `AWS_CA_BUNDLE` points to a missing file | `docker ps`; `Test-Path $env:AWS_CA_BUNDLE`; rerun `. .\emulator\env.ps1` |
 | `aws` shows your real account | Variables not set in this terminal | `Get-ChildItem Env:AWS_*`; rerun `. .\emulator\env.ps1` |
+| `Unable to find image 'aws-emulator'` | `run.ps1` run before the build | Do Step 2 (`docker build`), then run again |
+| Build or run fails with platform errors | Docker Desktop is using Windows containers | Switch Docker Desktop to Linux containers |
 | Container exits with code 137 | Memory limit (2 GiB) exceeded | Raise `--memory` and `--memory-swap` in `run.ps1` |
 | Credentials stopped working after a restart | New credentials generated on each start | Restart the CLI terminal or rerun `. .\emulator\env.ps1` |
 
@@ -183,7 +191,7 @@ If you see your own account ID, requests are going to real AWS: stop and recheck
 
 ## Cleanup and reset
 
-1. Stop the container: Ctrl+C in the first terminal (the emulator deletes its files in `.aws\emulator\9297` and Docker removes the container).
+1. Stop the container: Ctrl+C in the first terminal (per the official guide, the emulator deletes its files in `.aws\emulator\9297` and Docker removes the container).
 2. Clear the variables in the second terminal, or just close it:
 
    ```powershell
