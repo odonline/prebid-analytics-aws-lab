@@ -5,7 +5,7 @@ Goal: move the analytics data of the base Prebid analytics platform onto S3 and 
 This lesson is written in parts as the step progresses.
 
 - Part A (this file, below): check that the emulator supports what the design needs.
-- Part B (in progress): the data model (B1, written), then the scripts, seed data and queries (B2 to B4, not written yet).
+- Part B (in progress): the data model (B1) and the resource scripts (B2) are written; seed data and queries (B3, B4) are not.
 
 ## Part A - Can the emulator do what the design needs?
 
@@ -241,6 +241,51 @@ The 48-hour boundary between rolling (hourly) and calendar (daily) reads is a la
 - The 1 MB limit of a single `Query` response was not found in the pages read, so the lab does not rely on it; paging with `LastEvaluatedKey` is handled in B4.
 - Gap 4 (counters on a table with secondary indexes) stays open. The planned tables have no secondary index, so the design does not depend on it. A small hand test is planned in B4.
 
+## Part B2 - Create the resources
+
+Three scripts turn the design into resources on the emulator:
+
+| File | What it does |
+|------|--------------|
+| [scripts/lab-common.ps1](../../scripts/lab-common.ps1) | resource names, emulator guard, AWS CLI wrapper that stops on the first error |
+| [scripts/step02-create-resources.ps1](../../scripts/step02-create-resources.ps1) | both tables, TTL on `expiresAt`, the bucket and its lifecycle rule |
+| [scripts/step02-delete-resources.ps1](../../scripts/step02-delete-resources.ps1) | deletes those three resources and their data |
+
+### Run
+
+1. Terminal 1, from the repo root: `.\emulator\run.ps1`
+2. Terminal 2, from the repo root:
+
+   ```powershell
+   .\scripts\step02-create-resources.ps1
+   ```
+
+Expected: one `created` line per table and bucket, a TTL `enabled` line, and a final `OK:` line naming the three resources, TTL `ENABLED` (or `ENABLING`) and `7` days. Run it again: the lines say `exists` and the `OK:` line is the same.
+
+To start over:
+
+```powershell
+.\scripts\step02-delete-resources.ps1
+```
+
+Expected: `deleted` for each resource, or `not found` if it is already gone. Restarting the emulator also clears everything, because its state is in memory.
+
+You do not need to load `env.ps1` first: the scripts do it. The variables stay in your terminal afterwards, and `env.ps1` removes `AWS_PROFILE` and access key variables from it. Open a new terminal to go back to real AWS.
+
+### Why the scripts look like this
+
+- **Guard.** The scripts stop unless the account is `000000000000`. They also stop if `AWS_ENDPOINT_URL_DYNAMODB` or `AWS_ENDPOINT_URL_S3` is set: a service-specific endpoint takes precedence over `AWS_ENDPOINT_URL` ([service-specific endpoints](https://docs.aws.amazon.com/sdkref/latest/guide/feature-ss-endpoints.html)), and the account check only calls STS.
+- **Idempotent.** "Create if missing" lets you rerun after a half-finished run. An existing table is also checked for key names, key types and billing mode, because a right name with a wrong shape fails later and far from the cause. TTL is read before it is enabled, because enabling it twice fails (`ValidationException: TimeToLive is already enabled`, observed on the emulator).
+- **Lifecycle.** `put-bucket-lifecycle-configuration` replaces the whole configuration of the bucket. A second rule added by hand would be lost, so all rules of a bucket belong in one place.
+- **7 days of raw events** (`-RawRetentionDays` changes it). Longer retention means more storage cost and more user data to protect; shorter means less time to notice a bug and reprocess.
+- **Only key attributes are declared.** DynamoDB is schemaless apart from the keys, so `attribute-definitions` lists `pk` and `sk` only.
+- **Quoted shorthand.** In PowerShell, `AttributeName=pk,AttributeType=S` passed through a function without quotes is split at the comma and the CLI rejects it.
+- **Imperative script now, CDK in step 4.** A script shows each API call. It keeps no record of what it created, does not detect most drift and cannot roll back. Infrastructure as code solves that, and you will compare both.
+
+### What production would add (not built here)
+
+Deletion protection and point-in-time recovery on the tables; an explicit choice of encryption key, a check that S3 Block Public Access stays on (new buckets do not allow public access by default, [Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)), tags and alarms; a globally unique bucket name; and no delete script that can reach production data.
+
 ## Next
 
-B2: scripts that create the tables, the TTL and the bucket, once B1 is approved.
+B3: the fake data generator and loader, after B2 is approved.

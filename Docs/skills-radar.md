@@ -1,6 +1,6 @@
 # Skills radar
 
-Agent skills that may help in a later part of the lab. **None of them is installed or reviewed.** A skill is a set of instructions (and sometimes scripts) that the assistant will follow, so one written for real AWS could skip the emulator, create billable resources or break the lab rules.
+Agent skills that may help in a later part of the lab. **None of the candidates is installed**; reviews and decisions are recorded at the end. A skill is a set of instructions (and sometimes scripts) that the assistant will follow, so one written for real AWS could skip the emulator, create billable resources or break the lab rules.
 
 ## When to use this file
 
@@ -12,7 +12,7 @@ Found with `npx skills find` on 2026-12-25. Install counts show popularity, not 
 
 | Skill | Installs | Step that needs it | Status |
 |-------|----------|--------------------|--------|
-| `aws/agent-toolkit-for-aws@amazon-dynamodb` | 7.2K | 2 (part B, data model) | Pending evaluation |
+| `aws/agent-toolkit-for-aws@amazon-dynamodb` | 7.2K | 2 (part B, data model) | Evaluated, not installed (see Decisions); re-evaluate at B4 and step 3 |
 | `aws/agent-toolkit-for-aws@aws-cdk` | 12.6K | 4 (CDK) | Not yet due |
 | `wshobson/agents@architecture-decision-records` | 30.5K | any ADR (optional) | Not yet due |
 | `magnus919/agent-skills@c4-diagramming` | 288 | any C4 diagram (optional) | Not yet due |
@@ -51,3 +51,4 @@ Then record the decision below, and copy the install command into the lesson of 
 
 | Date | Skill | Reviewed commit | Decision | Reason |
 |------|-------|-----------------|----------|--------|
+| 2026-12-25 | `amazon-dynamodb` | `554ab0a` | Not installed (user decision) | Its deploy and benchmark stages create a table, a Lambda and an IAM role in real AWS using a configured profile and region, and cost money. The design it would help with (B1) is already approved. Reviewed: `SKILL.md` and `scripts/deploy_model.py` by keyword search, not every file. |

@@ -13,7 +13,7 @@ The platform we migrate keeps live counters in a Redis time-series store, cold s
 - **Pool tenancy.** All sites share the same tables and bucket. The `siteId` is the first part of every key.
 - **`prebid-lab-sites`** (DynamoDB, on-demand): `pk=SITE#{siteId}`; `sk=META` (site, hashed `apiKey`, settings) or `sk=DIM#{type}#{value}` (which bidders, ad units, geos and sizes exist).
 - **`prebid-lab-metrics`** (DynamoDB, on-demand): `pk=SITE#{siteId}#{dimensionType}#{dimensionValue}`; `sk=H#{UTC hour}` or `D#{site-local date}`. Integer counters updated with `UpdateItem ADD`; revenue and CPM sums as integer cents. Hourly rows carry `expiresAt` (epoch seconds) and TTL; daily rows do not expire.
-- **`prebid-lab-raw-events`** (S3): `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, one object per event batch, with one lifecycle rule for the `raw/` prefix.
+- **`prebid-lab-raw-events`** (S3): `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, one object per event batch, with one lifecycle rule for the `raw/` prefix that expires objects after 7 days (a lab value: the same window as the hourly rows, enough to reprocess a recent error without keeping events that may hold user data for longer).
 - Users and `UserSite` are out of scope until RDS (step 6).
 
 ## Alternatives considered

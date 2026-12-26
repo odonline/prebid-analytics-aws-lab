@@ -75,4 +75,7 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
   sub-parts, and after B3. Run lesson-reviewer when part B closes.
 - Emulator image is 1.0.1393; the container is stopped at session end, start
   it with emulator/run.ps1 and set variables with . .\emulator\env.ps1.
-- Next: B2, pending approval.
+- B2 done: scripts/step02-create-resources.ps1 and step02-delete-resources.ps1
+  (shared scripts/lab-common.ps1), run on the emulator. Raw retention: 7 days.
+  amazon-dynamodb skill evaluated and not installed.
+- Next: B3, pending approval.
