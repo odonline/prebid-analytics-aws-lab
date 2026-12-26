@@ -36,7 +36,7 @@ Then follow the lessons in order, starting at [lesson 00](Docs/Learn/00-prerequi
 | `emulator/` | Dockerfile and PowerShell scripts for the local AWS emulator |
 | `scripts/` | Helper scripts per step (for example the step 2 capability check) |
 | `CLAUDE.md` | Lab goal, rules, plan and current state, read by the AI assistant |
-| `.claude/agents/` | `lesson-reviewer`: checks that each lesson can be reproduced by a newcomer |
+| `.claude/agents/` | Review agents, each with one job: see [lesson 00](Docs/Learn/00-prerequisites.md#keeping-the-ai-assistant-aligned) |
 
 ## Working with an AI assistant
 

@@ -75,13 +75,26 @@ To build your own copy from scratch instead, run `git init <your-folder>` and re
 
 ## Keeping the AI assistant aligned
 
-An assistant in a long session drifts: it adds scope, skips the learning part or calls untested work done. Three files in the repo counter that, each with a different job:
+An assistant in a long session drifts: it adds scope, skips the learning part or calls untested work done. Three pieces in the repo counter that, each with a different job:
 
 | Piece | File | Why | Limit |
 |-------|------|-----|-------|
 | Auditor | [.claude/agents/step-auditor.md](../../.claude/agents/step-auditor.md) | A second agent with a clean context compares plan and changes with `CLAUDE.md`, and teaches | Runs only when invoked (`CLAUDE.md` requires it) |
 | Reminder hook | [.claude/settings.json](../../.claude/settings.json) and [goal-reminder.md](../../.claude/hooks/goal-reminder.md) | The harness injects the goal at session start and on every prompt, so it does not depend on the assistant remembering | Reminds, does not judge or block |
 | Lesson reviewer | [.claude/agents/lesson-reviewer.md](../../.claude/agents/lesson-reviewer.md) | Checks at the end of a step that a newcomer can reproduce it | Does not watch direction |
+
+Four specialist agents cover what those three do not. Each runs only when its trigger applies, because every run costs time and tokens:
+
+| Agent | Question it answers | When |
+|-------|---------------------|------|
+| [architecture-reviewer](../../.claude/agents/architecture-reviewer.md) | Does the design hold at scale, under failure and between tenants? | An ADR is written or changed, and before it is `Accepted` |
+| [migration-parity-reviewer](../../.claude/agents/migration-parity-reviewer.md) | Do the numbers still mean the same as in the platform we migrate? | Data model, seed, ingestion, API or dashboard changes. It needs private notes about the base project (`CLAUDE.local.md`, not in this repo); without them, skip it |
+| [lab-verifier](../../.claude/agents/lab-verifier.md) | Do the commands really work? | A part with commands is finished, before `lesson-reviewer` |
+| [aws-cost-safety-guard](../../.claude/agents/aws-cost-safety-guard.md) | What will it cost, who can reach it and how is it removed? | Before anything runs on real AWS (step 7); optional in steps 4 and 6 |
+
+Why separate agents and not one big reviewer: each starts with a clean context, one question and only the tools it needs. Among the agents, only `lab-verifier` is meant to run lab commands. `step-auditor` also has Bash, but only its instructions limit it to read-only git: an instruction guides, a permission prevents.
+
+If two assistant sessions work on the repo at the same time, they share the working tree and the emulator. Agree which files each one edits, commit with explicit paths, and never reset the emulator while the other session uses it.
 
 The hook uses `cat`, so on Windows it needs Git Bash (installed with Git). Claude Code adds the plain-text output of `SessionStart` and `UserPromptSubmit` hooks to the context ([hooks reference](https://code.claude.com/docs/en/hooks)).
 
