@@ -164,6 +164,9 @@ export function makeBatches({ seed, site, start, end, bidders, auctions }) {
       const best = bids.sort((x, y) => y.cpm - x.cpm)[0];
       const wins = best && (lateEdge || rnd() < 0.8);
       const wonAt = t0 + 1500;
+      // Some wins have no real adId, and neither has their render: matched by auction, bidder and ad unit.
+      // A browser is not expected to send this; it is here to test the rule.
+      if (wins && rnd() < 0.2) best.adId = 'unknown';
       if (wins) add('bidWon', wonAt, unit.code, best);
       if (!site.settings.trackRenders) return;
       const renderedAt = lateEdge ? lateEdge + 500 : wonAt + 200 + Math.floor(rnd() * 3000);
@@ -172,12 +175,10 @@ export function makeBatches({ seed, site, start, end, bidders, auctions }) {
         bidder, winner, adId, size: size && size.split('x').map(Number),
       });
       if (wins && fate < 0.85) {
-        // Some renders have no real adId and are matched by auction, bidder and ad unit.
-        const adId = rnd() < 0.2 ? 'unknown' : best.adId;
         // Sometimes the ad server reports another size of the slot than the one that was bid.
         const other = unit.sizes.find((x) => x !== best.size);
-        addRender('prebid', best.bidder, other && rnd() < 0.25 ? other : best.size, adId);
-        if (site.settings.trackViewable && rnd() < 0.7) add('bidViewable', renderedAt + 1000, unit.code, { bidder: best.bidder, adId });
+        addRender('prebid', best.bidder, other && rnd() < 0.25 ? other : best.size, best.adId);
+        if (site.settings.trackViewable && rnd() < 0.7) add('bidViewable', renderedAt + 1000, unit.code, { bidder: best.bidder, adId: best.adId });
       } else if (wins && fate < 0.95) {
         // The ad server showed its own ad after the win, and the event still carries the adId of the win.
         addRender('google', 'google', unit.sizes[0], best.adId);
@@ -254,14 +255,15 @@ function targetsOf(e, settings) {
 
 const matchKey = (e) => `${e.auctionId}|${e.bidder}|${e.adUnitCode}`;
 
-// Finds the win of each render: by adId, or by auction, bidder and ad unit. Both within 60 s.
+// Finds the win of each render: by adId, or by auction, bidder and ad unit if neither event has one.
+// Both within 60 s. If only one of them has an adId, they do not match.
 // Takes clean events: with adId 'unknown' as a real value, unrelated ads would share an id.
 export function matchRenders(events) {
   const byAdId = new Map(), byKey = new Map(), matches = [];
   for (const e of events) {
     if (e.eventType !== 'bidWon') continue;
     if (e.adId) byAdId.set(e.adId, e);
-    byKey.set(matchKey(e), e);
+    else byKey.set(matchKey(e), e);
   }
   for (const e of events) {
     if (e.eventType !== 'renderAd' || !e.filledByPrebid) continue;
@@ -270,6 +272,9 @@ export function matchRenders(events) {
   }
   return matches;
 }
+
+// A size that can be compared: {width}x{height}, both above 0. Not 'fluid', '0x0' or a missing size.
+const isKnownSize = (size) => /^[1-9]\d*x[1-9]\d*$/.test(size ?? '');
 
 export function aggregate(site, allEvents) {
   const { settings, siteId, timeZone } = site;
@@ -314,7 +319,7 @@ export function aggregate(site, allEvents) {
     const targets = [...targetsOf(win, settings), ['renderSize', null, render.size ?? 'unknown']];
     const revenue = toCents(win.cpm);
     const values = { renderedWins: 1, renderedRevenue: revenue };
-    if (render.size && win.size && render.size !== win.size) Object.assign(values, { sizeMismatches: 1, sizeMismatchRevenue: revenue });
+    if (isKnownSize(render.size) && isKnownSize(win.size) && render.size !== win.size) Object.assign(values, { sizeMismatches: 1, sizeMismatchRevenue: revenue });
     for (const target of targets) addTo(render.timestamp, target, values);
   }
   return [...rows.values()].sort((x, y) => (x.pk + x.sk < y.pk + y.sk ? -1 : 1));

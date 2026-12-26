@@ -65,9 +65,15 @@ test('events look like SDK events', () => {
     }
     if (site.settings.trackRenders) {
       for (const winner of ['prebid', 'google', 'none']) assert.ok(renders.some((e) => e.winner === winner), winner);
-      assert.ok(renders.some((e) => e.winner === 'prebid' && e.adId === 'unknown'));
-      const wonIds = new Set(events.filter((e) => e.eventType === 'bidWon').map((e) => e.adId));
+      const wins = events.filter((e) => e.eventType === 'bidWon');
+      const wonIds = new Set(wins.map((e) => e.adId).filter((adId) => adId !== 'unknown'));
       assert.ok(renders.some((e) => e.winner === 'google' && wonIds.has(e.adId))); // a win the ad server did not show
+      // A win and its Prebid render carry the same adId, and some pairs carry 'unknown'.
+      const pairs = renders.filter((e) => e.winner === 'prebid').flatMap((render) => wins
+        .filter((w) => w.auctionId === render.auctionId && w.bidder === render.bidder && w.adUnitCode === render.adUnitCode)
+        .map((win) => [win.adId, render.adId]));
+      assert.ok(pairs.every(([win, render]) => win === render) && pairs.some(([win]) => win === 'unknown'));
+      assert.equal(matchesOf(events).length, pairs.length);
     }
   }
   assert.ok(isAccepted({ domain: 'www.madrid-news.example' }, madrid));
@@ -82,14 +88,19 @@ test('some renders fall in the hour and in the local day after their win', () =>
   }
 });
 
-test('a render matches by adId or by auction, bidder and ad unit, up to 60 seconds', () => {
+test('a render matches by adId, or by auction, bidder and ad unit if neither event has one, up to 60 seconds', () => {
   const win = { eventType: 'bidWon', timestamp: 0, auctionId: 'a', bidder: 'b', adUnitCode: 'u', adId: 'x' };
   const render = (extra) => ({ ...win, eventType: 'renderAd', ...extra });
-  const count = (extra) => matchesOf([win, render(extra)]).length;
+  const count = (extra, winExtra) => matchesOf([{ ...win, ...winExtra }, render(extra)]).length;
   assert.equal(count({ timestamp: 60000 }), 1);
-  assert.equal(count({ timestamp: 60000, adId: undefined }), 1);
   assert.equal(count({ timestamp: 60001 }), 0);
-  assert.equal(count({ timestamp: 1, adId: undefined, bidder: 'other' }), 0);
+  for (const adId of [undefined, 'unknown']) {
+    assert.equal(count({ timestamp: 60000, adId }, { adId }), 1);
+    assert.equal(count({ timestamp: 60001, adId }, { adId }), 0);
+    assert.equal(count({ timestamp: 1, adId, bidder: 'other' }, { adId }), 0);
+    assert.equal(count({ timestamp: 1, adId }), 0); // only the win has an adId
+    assert.equal(count({ timestamp: 1 }, { adId }), 0); // only the render has one
+  }
   assert.equal(count({ timestamp: 1, bidder: 'google' }), 0); // same adId, but the ad server showed its own ad
   assert.equal(count({ timestamp: 1, bidder: 'none' }), 0);
 });
@@ -137,6 +148,24 @@ test('size is the size of the bid, renderSize the one the ad server reports, and
   const known = dimensionValues([win, render, lost], madrid.settings).map(({ key }) => key).filter((k) => /size/i.test(k));
   assert.deepEqual(known, ['renderSize#300x250', 'renderSize#970x250', 'size#728x90']);
   assert.ok(dimensionValues([win, render], newYork.settings).every(({ key }) => !key.startsWith('renderSize#'))); // renders switched off
+});
+
+test('only sizes of {width}x{height} above 0 can be a mismatch; rows keep the value they got', () => {
+  const base = { auctionId: 'a', bidder: 'b', adUnitCode: 'u', domain: madrid.domain, adId: 'x' };
+  const read = (bidSize, renderSize) => {
+    const rows = aggregate(madrid, [
+      { ...base, eventType: 'bidWon', timestamp: start, cpm: 2, size: bidSize }, { ...base, eventType: 'renderAd', timestamp: start + 1000, size: renderSize },
+    ]);
+    const [{ counters }] = rowsOf(rows, 'global', 'H#');
+    const values = ['size', 'renderSize'].map((d) => rowsOf(rows, d, 'H#')[0]?.sk.split('#')[2]);
+    return [counters.renderedWins, counters.sizeMismatches, counters.sizeMismatchRevenue, ...values];
+  };
+  assert.deepEqual(read('728x90', [970, 250]), [1, 1, 200, '728x90', '970x250']); // a real one still counts
+  assert.deepEqual(read('728x90', 'fluid'), [1, 0, 0, '728x90', 'fluid']);
+  assert.deepEqual(read('728x90', [0, 0]), [1, 0, 0, '728x90', '0x0']);
+  assert.deepEqual(read('728x90', '0x90'), [1, 0, 0, '728x90', '0x90']); // both numbers must be above 0
+  assert.deepEqual(read('undefinedxundefined', [300, 250]), [1, 0, 0, 'undefinedxundefined', '300x250']);
+  assert.deepEqual(read(undefined, [300, 250]), [1, 0, 0, undefined, '300x250']);
 });
 
 test('raw files keep the event as it came', () => {
