@@ -1,6 +1,6 @@
 # C4 - Step 2: data model on DynamoDB and S3 (draft)
 
-Status: draft. It is confirmed after the access patterns are verified (B4). Decision: [ADR 0002](../adr/0002-dynamodb-s3-multi-tenant-data-model.md). Step 1 diagrams: [C4 step 1](01-emulator.md).
+Status: draft. The access patterns were verified in B4; it is confirmed when the ADR is Accepted. Decision: [ADR 0002](../adr/0002-dynamodb-s3-multi-tenant-data-model.md). Step 1 diagrams: [C4 step 1](01-emulator.md).
 
 ## Level 2 - Containers
 
@@ -23,9 +23,9 @@ C4Container
   }
 
   Rel(dev, scripts, "Runs")
-  Rel(scripts, sites, "GetItem, Query, PutItem, BatchWriteItem, Scan (seed check)", "HTTPS 9297")
+  Rel(scripts, sites, "GetItem, Query, conditional PutItem, BatchWriteItem, Scan (seed check)", "HTTPS 9297")
   Rel(scripts, metrics, "UpdateItem ADD, Query, BatchWriteItem, Scan (seed check)", "HTTPS 9297")
-  Rel(scripts, raw, "PutObject, ListObjectsV2", "HTTPS 9297")
+  Rel(scripts, raw, "PutObject, GetObject, ListObjectsV2, DeleteObject (test data)", "HTTPS 9297")
 ```
 
 ## Key shapes

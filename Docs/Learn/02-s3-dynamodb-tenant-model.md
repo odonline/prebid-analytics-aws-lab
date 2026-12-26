@@ -5,7 +5,7 @@ Goal: move the analytics data of the base Prebid analytics platform onto S3 and 
 This lesson is written in parts as the step progresses.
 
 - Part A (this file, below): check that the emulator supports what the design needs.
-- Part B (in progress): the data model (B1), the resource scripts (B2) and the seed data (B3) are written; the queries (B4) are not.
+- Part B: the data model (B1), the resource scripts (B2), the seed data (B3) and the access patterns (B4). ADR 0002 stays `Proposed` until its last review.
 
 ## Part A - Can the emulator do what the design needs?
 
@@ -109,7 +109,7 @@ Run the script [scripts/step02-capability-check.ps1](../../scripts/step02-capabi
 
 Where the script cannot help: TTL deletion and lifecycle expiry need days to observe, so they stay as documented gaps (items 1 and 2 above).
 
-Result of the lab run (emulator `1.0.1393`, commit `bb47e478`, the same release as the score report): 13 checks, 0 failed. This closes gap 3 (`BETWEEN` and `begins_with` on a string sort key) and shows `ADD` counters working on a table with the key shape we plan (`pk` plus string `sk`). It is the test table of the script, not the final design, and it has no secondary indexes, so gap 4 (counters on a table with indexes) stays open until part B. It does not close gaps 1 and 2.
+Result of the lab run (emulator `1.0.1393`, commit `bb47e478`, the same release as the score report): 13 checks, 0 failed. This closes gap 3 (`BETWEEN` and `begins_with` on a string sort key) and shows `ADD` counters working on a table with the key shape we plan (`pk` plus string `sk`). It is the test table of the script, not the final design, and it has no secondary indexes, so gap 4 (counters on a table with indexes) stays open here; part B4 tests it. It does not close gaps 1 and 2.
 
 Gotcha found while running it: the first run showed one `FAIL` on `ListObjectsV2` (`KeyCount` came back `None`). It was the script, not the emulator. With automatic pagination (the AWS CLI v2 default) the CLI did not return `KeyCount` in this lab (AWS CLI 2.44.8); `--no-paginate` returns it. Observed here, not checked against the AWS CLI pagination documentation. Confirmed by hand: paginated `KeyCount` is `None`, `--no-paginate` gives `1`, and `length(Contents)` gives `1`. When a check fails, first decide whether it is the script or the emulator: HTTP 501 `NotImplemented` means the operation is not implemented in that build; anything else is usually the call.
 
@@ -135,7 +135,7 @@ Part B is split in four sub-parts, each ending with a commit:
 - B1 (this section): the design. No commands yet. The decision is recorded as [ADR 0002](../adr/0002-dynamodb-s3-multi-tenant-data-model.md) (status `Proposed`) and a draft diagram in [C4 step 2](../c4/02-data-model.md).
 - B2: scripts that create the tables, TTL and bucket.
 - B3: fake data generator and loader.
-- B4: run the access patterns, verify the results, then mark the ADR `Accepted`.
+- B4: run the access patterns and verify the results. The ADR becomes `Accepted` after that and a last architecture review.
 
 ### B1.1 - What we are replacing
 
@@ -344,7 +344,7 @@ Hourly rows for rolling windows up to 48 hours and daily rows for whole days is 
 
 - `apiKey` is stored as a hash, not in clear.
 - No user model yet (RDS in step 6).
-- Gap 4 (counters on a table with secondary indexes) stays open. The planned tables have no secondary index, so the design does not depend on it. A small hand test is planned in B4.
+- Gap 4 (counters on a table with secondary indexes) is tested by hand in B4, with one index. The tables of the design have no secondary index, so they do not depend on it.
 - Open for step 3. The seed controls its own events, so it does not need these rules; real traffic does. Except where marked as decided, they are proposals, to be settled when the ingestion is designed (repeated events, clock drift and pending wins are already named in B1.4 and B1.7):
   - **One win, two renders.** Today both would add the revenue of the win. Proposal: use each win only once.
   - **One bad event in a batch.** Proposal: reject only that event and not the whole batch, or one malformed value loses the good events that travel with it. The size of a render has three valid forms: text, list or null (B1.8).
@@ -442,7 +442,7 @@ With the emulator running and the resources of B2 created, from the repo root:
 
    Expected: about 320 requests (110 to DynamoDB, 210 to S3), a few minutes, then three lines with `0 missing, 0 different, 0 extra` and a final `OK:` line.
 
-4. Run step 3 again. Expected: the same three lines. The data did not double.
+4. Run step 3 again. Expected: the same three lines. The data did not double. To compare without writing, add `-CheckOnly`.
 
 `seed-output/manifest.json` holds the parameters, the site ids, the fake API keys and `fullLocalDays`: the days that B4 can ask for. The window is cut in UTC, so the first and last local day of each site are incomplete.
 
@@ -481,6 +481,108 @@ If it fails with `extra` rows or objects, the tables hold data of another seed o
 - **Millions of rows into a new table.** [Import from S3](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.HowItWorks.html) does not consume write capacity.
 - The emulator shows none of this: use it for behaviour, not to measure throttling or cost.
 
+## Part B4 - Run the access patterns
+
+The design made promises: one query per screen, no index, a range with an exclusive end. Here we run every pattern of B1.6 on the seed data and compare the result with the files, so the promises become facts before any API is built on them.
+
+| File | What it does |
+|------|--------------|
+| [scripts/step02-access-patterns.ps1](../../scripts/step02-access-patterns.ps1) | AP1 and AP3 to AP9, read only |
+| [scripts/step02-double-count.ps1](../../scripts/step02-double-count.ps1), [its request builder](../../scripts/step02-double-count.mjs) | AP2: sends the same batch twice |
+| [scripts/step02-index-counters.ps1](../../scripts/step02-index-counters.ps1) | gap 4: counters on a table with a secondary index |
+| [scripts/step02-seed-load.ps1](../../scripts/step02-seed-load.ps1) `-CheckOnly` | compares the emulator with the files and writes nothing |
+
+### Run
+
+You need the emulator running and the seed of B3 loaded, with its three default sites. The scripts take the dates from `seed-output/manifest.json`, so they also work some days after you generated the data. When all the hourly rows of the window have expired (7 days), the first script stops and asks you to generate again.
+
+1. Read patterns, 2 to 3 minutes:
+
+   ```powershell
+   .\scripts\step02-access-patterns.ps1
+   ```
+
+   Expected: one `PASS` line per check, a small "top bidders" table and `28 checks, 0 failed`. With another number of `--bidders` the number of checks changes, because AP6 runs once per bidder.
+
+2. The double count, 3 to 4 minutes (it makes about 50 calls, one process each):
+
+   ```powershell
+   .\scripts\step02-double-count.ps1
+   ```
+
+   Expected: a table with two lines, one per send. `ExactRows` is 22 in both: all the rows hold exactly one, then exactly two times the batch. `Requests` goes from 1 to 2 and `RenderedRevenue` from 250 to 500. `DimensionItem` is `created`, then `refused`; `RawObjects` stays at 1. The last line starts with `OK:`.
+
+3. Counters and an index, under a minute:
+
+   ```powershell
+   .\scripts\step02-index-counters.ps1
+   ```
+
+   Expected: two `index:` lines. In the first, `rubicon` leads; in the second, `appnexus`, with its new values. Then an `OK:` line.
+
+4. Check that the seed data is untouched:
+
+   ```powershell
+   .\scripts\step02-seed-load.ps1 -CheckOnly
+   ```
+
+   Expected: three lines with `0 missing, 0 different, 0 extra`. Do not use a normal load for this: it writes every row again, so it would repair a damaged one before comparing.
+
+   We learned this the hard way. The first time we ran `-CheckOnly`, the parameter did not exist yet, PowerShell ignored it without a word and the script did a full load. So we have no comparison from before that load. `[CmdletBinding()]` in the script now turns an unknown parameter into an error. In production, a "check only" or "dry run" option that is silently ignored is a write.
+
+### What the checks prove, and what they do not
+
+- They prove **keys, ranges and reads**: each query returns exactly the expected rows, with every attribute. The expected rows are chosen from an explicit list of hours or days, not with the text comparison that the query uses, or both could share the same mistake.
+- They do not prove the **counting rules** of B1.4. The rows in the emulator were loaded from the same files, so those rules rest on the tests of B3. AP8 is a small extra check: the raw events of an hour are as many as the hourly row counted.
+- **An empty result never passes.** Nothing equals nothing, and a wrong key returns nothing without any error.
+- **A refusal is checked by its code.** The second `PutItem` must fail with `ConditionalCheckFailedException`. If any error were accepted, a stopped emulator would look like a success.
+- Not exercised: the 24-hour window (AP3) is run for `bidder` only, because the other dimensions have the same key shape and are read by day (AP4); AP2 writes one `DIM#` item, although a real batch would try all its dimension values; the inactive site of AP1 is simulated in memory, because the seed has none; AP7 sends its queries one after another, and an application would send them in parallel; "top bidders" shows sums only, not the other formulas of B1.4.
+
+### What to look at
+
+- **AP3, exclusive end.** The window ends at an hour that has rows, so including that hour by mistake would fail. The numbers of rows depend on your data.
+- **AP3, expired rows.** The script asks again as if it were later, when half of the window has expired and TTL has not deleted it. It returns fewer rows than it reads (`Count` and `ScannedCount`). Two lessons: without the filter those old rows would be in the total, and the filter does not make the query cheaper.
+- **AP3, pages.** The CLI follows the pages by itself, which hides the work. With `--no-paginate --limit 10` you see `LastEvaluatedKey` and must send it back. An API that forgets this returns correct numbers for small sites and too low ones for big sites, with no error.
+- **AP4, totals.** The bidder rows add up to the global row, but only for the counters that both store: not for `auctions`, the sampling counters or the size mismatches (B1.4).
+- **AP4, no data.** The site with renders switched off has no `renders` attribute. The API must send "no data", not 0.
+- **Top bidders.** Divide the sum by 100 and by 1,000 to get USD: a few thousand units are a few cents.
+- **AP9.** The price ranges add up to `responses`, over several rows added in the application.
+
+### Which writes can be repeated
+
+A retry is normal: a request can time out after the server did the work. One batch, sent twice:
+
+| Write | Second time | Safe to repeat? |
+|-------|-------------|-----------------|
+| `UpdateItem ADD` | adds again | No: `renderedRevenue` doubles, and nothing reports an error |
+| `PutItem` with `attribute_not_exists` | refused | Yes: a refusal means "already there", so the code must not treat it as a failure |
+| `PutObject` with the same key | replaces the object with the same content | Yes, because `batchId` does not change in a retry (B1.5) |
+
+An operation that leaves the same state when it is repeated is called idempotent. The counters are the only writes here that are not, and they hold the money. This part only shows the problem; the options are in B1.7, point 2, and step 3 decides.
+
+Look also at the number of calls: four events became 22 updates, two for each of the eleven dimensions. That is the write amplification of B1.7, and the reason to add up events before writing.
+
+The batch has no no-bids, timeouts or errors, but its rows hold those counters with 0: `ADD` with 0 creates the attribute, which is what "missing is not zero" (B1.4) needs. The script fails if one is missing.
+
+The script uses its own test site and deletes it at the end, so no real counter has to be repaired. In a pool table a new tenant is only a new key.
+
+### Why not an index for "top bidders"
+
+Gap 4 is closed for this case: `ADD` works on a table with a global secondary index, and the row moves to its new place in the index when the counter changes. So why not sort bidders with an index on revenue?
+
+- **It sorts rows, not sums.** Each row is one hour or one day. The top of a week needs the sum of seven rows per bidder, which no index of this table holds.
+- **It costs more writes.** When the value of an indexed key changes, DynamoDB needs two writes in the index, one to delete the old entry and one to add the new one ([global secondary indexes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html)). A counter changes all the time.
+- **It is behind the table.** Indexes are updated asynchronously and only support eventually consistent reads (same page). The script retries for that reason. In our run the emulator was up to date at the first read: do not expect that from AWS.
+
+We assume that a site has tens of bidders and not thousands (step 3 sets the limit), so adding and sorting them in the application is cheap.
+
+### Production view
+
+- **Cost of a query.** You pay for what is read before the filter, not for what comes back ([filter expressions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html)). What you always select by belongs in the key; a filter is for exceptions, like rows waiting for TTL.
+- **Consistency.** These queries use the default, eventually consistent reads: half the price of strongly consistent ones, and the answer may not show a write that just finished ([read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)). That is enough for a dashboard. The check of the seed uses `--consistent-read`, because it must see the last write.
+- **Fan-out.** AP7 needs one query per bidder. In parallel, its time is that of the slowest query, and the more queries, the more likely one is slow or fails. The API of step 3 must decide what to show when one fails: a partial total that looks complete is the worst option.
+- **Time.** On this machine each call takes seconds, almost all of it starting the CLI. These times say nothing about DynamoDB.
+
 ## Next
 
-B4: run the access patterns of B1.6 on this data and verify the results.
+The last reviews of part B, and ADR 0002 becomes `Accepted`. Then step 3: the TypeScript API, starting with the open points of B1.9.

@@ -1,6 +1,6 @@
 # ADR 0002 - Multi-tenant data model on DynamoDB and S3
 
-- Status: Proposed (becomes Accepted after the access patterns are verified in B4)
+- Status: Proposed (the access patterns were verified in B4; becomes Accepted after the last architecture review)
 - Date: 2026-12-25, revised 2026-12-26 after the architecture and migration parity reviews
 - Step: 2 (see [lesson 02](../Learn/02-s3-dynamodb-tenant-model.md), Part B)
 
@@ -42,14 +42,14 @@ Compared on paper only; none was run in the emulator.
 
 ## Consequences
 
-Expected benefits (to be confirmed in B4):
+Expected benefits. Lesson 02, B4 verified the first two on the emulator (daily rows in every dimension, hourly rows for bidders, small data); the other two are not tested:
 - One table serves hourly and daily reads, so there is no hot/cold merge at read time.
 - Site totals and the list of all bidders, ad units, sizes, render sizes, domains or media types are one range `Query` (several pages if it passes 1 MB). No secondary index is planned.
 - New counters and dimensions are new attributes or a new `dimensionType`: no key change and no migration. Their history starts when they are added, except for what raw events still cover.
 - On-demand billing means no capacity planning.
 
 Negative and risks:
-- `UpdateItem ADD` is not idempotent: a retried batch counts twice. B4 must show it and step 3 must solve it (batch marker in the same transaction, or rebuild from raw events). The marker does not cover a CPM distribution row whose update passes the 4 KB limit of an expression: it cannot be split inside one transaction, so it must be rebuilt.
+- `UpdateItem ADD` is not idempotent: a retried batch counts twice. B4 shows it: the same batch sent twice doubles `renderedRevenue` with no error. Step 3 must solve it (batch marker in the same transaction, or rebuild from raw events). The marker does not cover a CPM distribution row whose update passes the 4 KB limit of an expression: it cannot be split inside one transaction, so it must be rebuilt.
 - Hot partition: all bidders of a site share a partition key, and every event adds to the same global item (partition limit of 1,000 write units per second). Needs aggregation before writing, or write sharding.
 - Reading one bidder reads the rows of all bidders. Geos or devices of a whole site need one query per bidder.
 - Write amplification: one batch updates items in eleven dimensions, twice (hourly and daily), and `BatchWriteItem` cannot add to counters.
@@ -61,4 +61,4 @@ Negative and risks:
 - TTL and lifecycle expiry are asynchronous (a few days); reads must filter expired rows and not depend on them.
 - Hourly detail is lost after the retention; daily rows never expire, so storage grows without bound in production, mostly from the CPM distribution (up to 521 price ranges per row).
 - Pool tenancy shares capacity between tenants (noisy neighbour); isolation by IAM is not testable in the emulator and is left to step 7.
-- Known gap: counters on a table with secondary indexes were not covered by the fidelity tests; the design has no such index.
+- Counters on a table with secondary indexes were not covered by the fidelity tests. A hand check in B4 with one index passed; the design has no such index.
