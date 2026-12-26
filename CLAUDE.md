@@ -108,4 +108,7 @@ anomalies, bidder throttling, bid floors, AI analysis.
   run of lab-verifier and migration-parity-reviewer, from the other session.
 - Two sizes, decided by me: `size` is the size of the bid, `renderSize` the one the
   ad server reports, and mismatch counters measure the difference (B1.4, ADR 0002).
+  Only sizes of {width}x{height} above 0 are compared.
+- Render-to-win match, decided by me: by adId; by auction, bidder and ad unit only
+  when neither event has an adId. We prefer to report too little revenue.
 - Next: B4 (access patterns), not approved yet.
