@@ -47,7 +47,7 @@ Expected benefits (to be confirmed in B4):
 - On-demand billing means no capacity planning.
 
 Negative and risks:
-- `UpdateItem ADD` is not idempotent: a retried batch counts twice. B4 must show it and step 3 must solve it (batch marker in the same transaction, or rebuild from raw events).
+- `UpdateItem ADD` is not idempotent: a retried batch counts twice. B4 must show it and step 3 must solve it (batch marker in the same transaction, or rebuild from raw events). The marker does not cover a CPM distribution row whose update passes the 4 KB limit of an expression: it cannot be split inside one transaction, so it must be rebuilt.
 - Hot partition: all bidders of a site share a partition key, and every event adds to the same global item (partition limit of 1,000 write units per second). Needs aggregation before writing, or write sharding.
 - Reading one bidder reads the rows of all bidders. Geos or devices of a whole site need one query per bidder.
 - Write amplification: one batch updates items in ten dimensions, twice (hourly and daily), and `BatchWriteItem` cannot add to counters.
