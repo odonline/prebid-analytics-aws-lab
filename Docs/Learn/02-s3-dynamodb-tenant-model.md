@@ -345,12 +345,11 @@ Hourly rows for rolling windows up to 48 hours and daily rows for whole days is 
 - `apiKey` is stored as a hash, not in clear.
 - No user model yet (RDS in step 6).
 - Gap 4 (counters on a table with secondary indexes) stays open. The planned tables have no secondary index, so the design does not depend on it. A small hand test is planned in B4.
-- Open for step 3. The seed controls its own events, so it does not need these rules; real traffic does. They are proposals, to be decided when the ingestion is designed (repeated events, clock drift and pending wins are already named in B1.4 and B1.7):
+- Open for step 3. The seed controls its own events, so it does not need these rules; real traffic does. Except where marked as decided, they are proposals, to be settled when the ingestion is designed (repeated events, clock drift and pending wins are already named in B1.4 and B1.7):
   - **One win, two renders.** Today both would add the revenue of the win. Proposal: use each win only once.
-  - **A render slightly before its win.** Today it does not match, because the difference in time is negative. Proposal: accept a small negative difference.
   - **One bad event in a batch.** Proposal: reject only that event and not the whole batch, or one malformed value loses the good events that travel with it. The size of a render has three valid forms: text, list or null (B1.8).
-  - **Events of another domain.** The function that counts (`aggregate`) checks the domain; the ones that list the dimension values (`dimensionValues`) and build the S3 objects (`rawObjects`) do not. Proposal: filter once, before counting, listing values and writing to S3, or events that are not accepted would create `DIM#` items and be stored.
-  - **Values to validate.** A CPM that is not a number would spoil the sum of its whole row, and a country code in upper and lower case would make two rows of one country. Proposal: reject the event with the bad CPM, and store the country in upper case.
+  - **Events of another domain (decided).** They are dropped once, at the input of the ingestion, before anything else reads the events. Counting, listing the dimension values and writing to S3 then receive only accepted events, and none of them needs its own check. In the seed only `aggregate` checks the domain; that is harmless because all its events are of the right domain.
+  - **Values to validate.** A CPM that is not a number would spoil the sum of its whole row, and a country code in upper and lower case would make two rows of one country. Proposal: reject the event with the bad CPM, and count the country in upper case; S3 keeps the original value.
   - **Sampling rate.** Take it from each batch, because a site can change it during the day.
 
 ## Part B2 - Create the resources
