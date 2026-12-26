@@ -73,6 +73,20 @@ To build your own copy from scratch instead, run `git init <your-folder>` and re
 - One step at a time. Each step ends with a short ADR and an updated C4 diagram.
 - Code and docs in English.
 
+## Keeping the AI assistant aligned
+
+An assistant in a long session drifts: it adds scope, skips the learning part or calls untested work done. Three files in the repo counter that, each with a different job:
+
+| Piece | File | Why | Limit |
+|-------|------|-----|-------|
+| Auditor | [.claude/agents/step-auditor.md](../../.claude/agents/step-auditor.md) | A second agent with a clean context compares plan and changes with `CLAUDE.md`, and teaches | Runs only when invoked (`CLAUDE.md` requires it) |
+| Reminder hook | [.claude/settings.json](../../.claude/settings.json) and [goal-reminder.md](../../.claude/hooks/goal-reminder.md) | The harness injects the goal at session start and on every prompt, so it does not depend on the assistant remembering | Reminds, does not judge or block |
+| Lesson reviewer | [.claude/agents/lesson-reviewer.md](../../.claude/agents/lesson-reviewer.md) | Checks at the end of a step that a newcomer can reproduce it | Does not watch direction |
+
+The hook uses `cat`, so on Windows it needs Git Bash (installed with Git). Claude Code adds the plain-text output of `SessionStart` and `UserPromptSubmit` hooks to the context ([hooks reference](https://code.claude.com/docs/en/hooks)).
+
+Start a new Claude Code session after adding these files. Expected: asking "which lab reminder did you receive?" returns the reminder text, and `step-auditor` can be invoked by name ("run the step-auditor on this plan").
+
 ## Done when
 
 All five version commands print a version and `docker info` answers without error. Next: [Lesson 01](01-aws-emulator-docker.md).

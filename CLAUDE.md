@@ -30,6 +30,9 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
   the `lesson-reviewer` agent (.claude/agents/lesson-reviewer.md) on it.
   Fix every FAIL it reports, then commit. Do not start the next step until
   it returns READY and I approve.
+- Audit gate: before starting each part of a step and before each commit,
+  run the `step-auditor` agent (.claude/agents/step-auditor.md) with the
+  plan or the changes. Resolve ADJUST items; on STOP, ask me.
 - Commit after each completed task (small, one topic per commit, explicit
   file paths, never secrets). Docs go in Docs/Learn (lessons), Docs/adr
   (ADRs) and Docs/c4 (C4 diagrams in Mermaid).
