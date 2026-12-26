@@ -104,8 +104,9 @@ anomalies, bidder throttling, bid floors, AI analysis.
   one attribute per price range).
 - B3 written and run on the emulator: scripts/step02-seed-*.mjs and .ps1, output
   in seed-output/ (git-ignored). First parity review fixed: placeholder values
-  cleaned once in `normalizeEvent`, S3 keeps the original event. Pending: second
-  run of lab-verifier and migration-parity-reviewer, from the other session.
+  cleaned once in `normalizeEvent`, S3 keeps the original event. B3 reviews passed on
+  b14edd0: lab-verifier VERIFIED, migration-parity-reviewer EQUIVALENT. Points
+  left open for step 3 are listed in lesson 02 B1.9.
 - Two sizes, decided by me: `size` is the size of the bid, `renderSize` the one the
   ad server reports, and mismatch counters measure the difference (B1.4, ADR 0002).
   Only sizes of {width}x{height} above 0 are compared.
