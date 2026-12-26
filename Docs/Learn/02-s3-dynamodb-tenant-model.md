@@ -148,7 +148,7 @@ The platform we migrate keeps live counters in a Redis time-series store and col
 | which dimension values exist (bidders, ad units, ...) | `prebid-lab-sites`, `DIM#` items |
 | tenant and per-site settings | `prebid-lab-sites`, `META` item |
 | optional raw event backup | S3 objects |
-| dashboard users and access | out of this step: RDS in step 6 |
+| dashboard users and their access to sites | out of this step: RDS in step 6 |
 
 Because live and cold data share one table, there is no hot/cold merge at read time: a query reads one table.
 
@@ -173,72 +173,146 @@ All names have the prefix `prebid-lab-`. Billing mode is on-demand (`PAY_PER_REQ
 
 | `pk` | `sk` | Attributes |
 |------|------|------------|
-| `SITE#{siteId}` | `META` | `name`, `domain`, `status`, `apiKeyHash` (SHA-256 hex), `timezoneOffset` (minutes), `settings` (map) |
-| `SITE#{siteId}` | `DIM#{type}#{value}` | `firstSeen` (epoch seconds). One item per bidder, ad unit, geo or size seen for the site |
+| `SITE#{siteId}` | `META` | `name`, `domain`, `status`, `apiKeyHash` (SHA-256 hex), `timeZone` (IANA name, for example `Europe/Madrid`), `settings` (map) |
+| `SITE#{siteId}` | `DIM#{type}#{value}` | `firstSeen` (epoch seconds). One item per bidder, ad unit, geo, size, device, domain or media type seen for the site |
 
-`settings` is a map we define for the lab: `samplingRate`, `liveWindowDays`, `hourlyRetentionDays`, and switches for the optional dimensions (`trackAdUnits`, `trackGeo`).
+`settings` is a map: `samplingRate`, `liveWindowDays`, `hourlyRetentionDays`, and the switches `trackAdUnits` (`adunit` and `bidderAdUnit`), `trackGeo` (`bidderGeo`), `trackRenders` (`renders`, `renderedWins`, `renderedRevenue`) and `trackViewable` (`viewables`). With a switch off, those counters are not stored and reports show no data, not 0.
+
+Why a time zone name and not an offset in minutes: with daylight saving time the offset of a site changes during the year, so a fixed number gives wrong day boundaries for months.
 
 **`prebid-lab-metrics`**: key `pk` (string) and `sk` (string).
 
-| Part | Format | Notes |
-|------|--------|-------|
-| `pk` | `SITE#{siteId}#{dimensionType}#{dimensionValue}` | `dimensionType` is `global`, `bidder`, `adunit`, `size`, `bidderGeo`, `bidderAdUnit`. Global uses the value `all`. For `bidderGeo` the value is `{bidder}\|{geo}` and for `bidderAdUnit` `{bidder}\|{adUnitCode}` |
-| `sk` hourly | `H#{yyyy-MM-dd}T{HH}` | UTC hour |
-| `sk` daily | `D#{yyyy-MM-dd}` | the site-local date, computed from the site's `timezoneOffset`. Hourly rows stay in UTC, so a day boundary is the only place where the offset matters |
+| `dimensionType` | `pk` | `sk` hourly | `sk` daily |
+|---|---|---|---|
+| `global` (value `all`), `bidder`, `adunit`, `size`, `domain`, `mediaType` | `SITE#{siteId}#{dimensionType}` | `H#{yyyy-MM-dd}T{HH}#{value}` | `D#{yyyy-MM-dd}#{value}` |
+| `bidderGeo`, `bidderAdUnit`, `bidderDevice` | `SITE#{siteId}#{dimensionType}#{bidder}` | `H#{yyyy-MM-dd}T{HH}#{geo, ad unit or device}` | `D#{yyyy-MM-dd}#{geo, ad unit or device}` |
 
-Attributes (numbers): the counters `requests`, `responses`, `wins`, `auctions`, `timeouts`, `errors`, `renders`, `viewables`, `cpmSum`, `responseTimeSum`, and `revenue`; plus `analyticsSamplingRate` (the effective rate of that bucket, set, not added), `updatedAt`, and on hourly rows `expiresAt`.
+- **Why the value is in the `sk`**: the main screens ask "all bidders of this site in this period". With the value in the `pk` that is one query per bidder; with the value in the `sk` it is one range query. The price: reading a single bidder reads the rows of all of them, and the writes of all bidders of a site go to the same partition key.
+- **Free text always comes last** in a key, so a `#` inside an ad unit code cannot be confused with a separator.
+- **Hourly rows** use the UTC hour of the event.
+- **Daily rows** use the site-local date of the exact event time, in the site's `timeZone`. They are computed from events, never from hourly rows: where the offset is not a whole number of hours (India is +05:30) local midnight falls in the middle of a UTC hour, and an hourly row cannot be split. Consequence: for those sites the hourly rows of a day may not add up to the daily row.
 
-Design rules of the lab:
-- Counters are integers. `revenue` and `cpmSum` are stored as the sum of CPM in USD times 100 (integer cents), so no floating point is added up.
-- Not every dimension stores every counter: `global` has no `cpmSum` or `responseTimeSum` (averages are derived from the bidder rows), `size` keeps a narrower set, and `bidderGeo` and `bidderAdUnit` keep `requests`, `responses`, `wins`, `revenue`, `cpmSum` and `errors`. The writer enforces this, not DynamoDB.
-- The key format accepts any other dimension type (for example domain or media type) without a schema change. Decision: the lab uses only the six types above.
-- `expiresAt` is a Number in epoch seconds on hourly rows only; TTL is enabled on that attribute.
+### B1.4 - What each counter means
 
-### B1.4 - Raw events in S3
+A counter name is not a definition. Two systems can both have `requests` and report different numbers, so this table is part of the design.
+
+| Counter | Event | Adds |
+|---|---|---|
+| `auctions` | `auctionInit` | 1 per ad unit |
+| `requests` | `bidRequested` | 1 per bidder and ad unit |
+| `responses` | `bidResponse` | 1 |
+| `cpmSum` | `bidResponse` | `round(CPM_USD * 100)` |
+| `responseTimeSum` | `bidResponse` | `min(timeToRespond, 3000)` milliseconds |
+| `nobids` | `noBid` | 1 |
+| `timeouts` | `timeout` | 1 |
+| `errors` | `bidderError` | 1 |
+| `wins` | `bidWon` | 1 |
+| `revenue` | `bidWon` | `round(CPM_USD * 100)` |
+| `renders` | `renderAd` | 1 if a Prebid bidder filled the slot; empty slots and direct ad server wins do not count |
+| `renderedWins` | `renderAd` matched to its `bidWon` | 1 |
+| `renderedRevenue` | `renderAd` matched to its `bidWon` | the `round(CPM_USD * 100)` of the matched win |
+| `viewables` | `bidViewable` | 1, same rule as `renders` |
+
+- **Accepted event**: its domain equals the site's domain, ignoring `www.`. Only accepted events are counted and stored.
+- **Event time** is the `timestamp` of the event, set by the browser. Step 3 must define how much clock drift is accepted and use the reception time outside it.
+- **Unknown values**: a missing bidder, geo or device is stored as `unknown`, so the rows of a dimension still add up to the total.
+- **`responseTimeSum`** caps each response at 3,000 ms, so that one extreme value does not distort the average. The cost: real latencies above the cap are hidden.
+- **Matching a render to its win**: by `adId`; if it is missing, by auction, bidder and ad unit, up to 60 seconds after the win. `renderedWins` and `renderedRevenue` use the time of the render and the dimension values of the matched win. A win with no render stays in `wins` and `revenue` only. The two events can arrive in different batches, so the ingestion of step 3 needs somewhere to keep pending wins; the seed knows both and needs nothing.
+- **Which revenue to show**: `renderedRevenue` is the figure to report, because a won bid can fail to render. `revenue` is the value of the wins; the gap between the two shows what is lost between win and render.
+- **Money unit**: `revenue`, `renderedRevenue` and `cpmSum` are sums of CPM in USD times 100, rounded per event. CPM is a price per 1,000 impressions, so earned USD = value / 100 / 1000. Ten wins at a CPM of 2.50 store 2500, which is 0.025 USD and not 25. A CPM below 0.005 rounds to 0.
+- **Which dimension stores what**: a dimension stores the counters whose events carry its value.
+  - `global`, `adunit` and `domain`: all.
+  - `bidder`, `bidderGeo`, `bidderAdUnit` and `bidderDevice`: all except `auctions`, because an auction does not belong to one bidder.
+  - `size`: only `responses`, `cpmSum`, `responseTimeSum`, `wins`, `revenue`, `renders`, `renderedWins` and `renderedRevenue`. The size is known when a bid answers, not when it is requested.
+  - `mediaType`: the same as `size` without `renders`, because the render event has no media type.
+- **Hourly and daily rows** of a dimension store the same counters, and a row is written even if `requests` is 0.
+- **Sampling**: only `global` rows store `samplingRateSum` (rate times 10,000, integer) and `samplingRateCount`, one per accepted event. Effective rate = sum / count / 10000. A single "current rate" would keep only the last value of the day. Counters hold observed values and are never scaled.
+- **Missing is not zero**: `ADD` creates an attribute the first time it is used, so new counters need no migration. A row without the attribute has no data for it, and a reader must not show 0.
+
+Each row also has `updatedAt`, and hourly rows have `expiresAt`: a Number in epoch seconds, equal to the start of the row's hour plus the retention days (not "now" plus the retention, or reloading old data would extend its life). TTL is enabled on that attribute.
+
+Formulas (percentages from 0 to 100; a zero denominator returns 0; fill rate and bid rate are capped at 100). A metric is not available in a dimension that does not store its counters: `size` and `mediaType` have no fill rate or bid rate.
+
+| Metric | Formula |
+|---|---|
+| Fill rate | `renders / auctions * 100`; for `bidder` and the `bidder*` dimensions, `renders / requests * 100` |
+| Bid rate | `responses / requests * 100` |
+| Win rate | `wins / responses * 100` |
+| Prebid win rate (wins that were rendered) | `renderedWins / wins * 100` |
+| Ad server win rate (renders with no matched win) | `(renders - renderedWins) / renders * 100` |
+| Timeout rate | `timeouts / requests * 100` |
+| Error rate | `errors / requests * 100` |
+| Viewability | `viewables / renders * 100` |
+| eCPM (USD per 1,000 renders) | `renderedRevenue / renders / 100` |
+| True eCPM (USD per 1,000 rendered wins) | `renderedRevenue / renderedWins / 100` |
+| Average CPM (USD) | `cpmSum / responses / 100` |
+| Average response time (ms) | `responseTimeSum / responses` |
+
+Not handled for now, by decision of the lab owner: invalid traffic metrics and currency conversion. Invalid-traffic events never add to these counters, and fake events use USD only. Both can be added later as new attributes or a new `dimensionType`, without changing the keys.
+
+### B1.5 - Raw events in S3
 
 Bucket `prebid-lab-raw-events` (bucket names are global on real AWS, so a real deployment needs a unique suffix).
 
-Key: `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`. Each object is a batch of events, one JSON object per line. Why a batch and not one object per event: S3 charges per request and the SDK already sends batches. The `batchId` in the key makes a retry write the same key, so it is idempotent. Prefixes by site and hour make "events of site X in hour H" a prefix listing.
+Key: `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, one JSON object per line. Prefixes by site and hour make "events of site X in hour H" a prefix listing. Why a batch and not one object per event: S3 charges per request and the SDK already sends batches.
+
+- **`{HH}` is the UTC hour of the event**, not of reception. A batch that crosses the hour is written as one object per hour.
+- **`batchId` is created once and kept in every retry.** Together with the event hour, a retry writes the same key and nothing is duplicated. With the reception hour, a retry a minute later could create a second object.
+- **Every accepted event is stored**, including types that no counter uses. A new counter can be rebuilt only for the period that raw events still cover.
 
 Retention uses a lifecycle rule. S3 allows up to 1,000 rules per bucket and the limit is not adjustable ([Lifecycle configuration elements](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html)), so one rule per site (prefix `raw/{siteId}/`) would cap the number of sites at 1,000. In the lab one rule covers the whole `raw/` prefix. Alternatives for per-site retention: object tags and a rule per retention class, or one bucket per class.
 
-### B1.5 - Access patterns
+### B1.6 - Access patterns
 
 In this table `sites` and `metrics` are short for `prebid-lab-sites` and `prebid-lab-metrics`.
 
 | # | Question | Operation | Key condition |
 |---|----------|-----------|---------------|
 | AP1 | Is this `apiKey` valid for this site? | `GetItem` on `sites` | `pk=SITE#{clientId}`, `sk=META`, compare `apiKeyHash` and `status` |
-| AP2 | Add a batch of events | `UpdateItem ... ADD` on `metrics` (per dimension, hourly and daily), `PutItem` of a new `DIM#` item with `attribute_not_exists`, `PutObject` to S3 | see B1.6 |
-| AP3 | Rolling window, up to 48 h, one dimension | `Query` on `metrics` | `pk=...`, `sk BETWEEN H#start AND H#end` |
-| AP4 | Calendar range, more than 48 h | `Query` on `metrics` | `sk BETWEEN D#start AND D#end` |
-| AP5 | Which bidders (ad units, sizes, geos) exist? | `Query` on `sites` | `pk=SITE#{id}`, `begins_with(sk, 'DIM#bidder#')` |
-| AP6 | Top bidders for the dashboard | AP5, then one AP3 or AP4 per bidder, in parallel | one query per bidder is the cost of this key design |
-| AP7 | Raw events of a site in an hour | `ListObjectsV2` on S3 | prefix `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/` |
+| AP2 | Add a batch of events | `UpdateItem ... ADD` on `metrics` (per dimension, hourly and daily), `PutItem` of a new `DIM#` item with `attribute_not_exists`, `PutObject` to S3 | see B1.7 |
+| AP3 | Rolling window of up to 48 h: site totals, or all bidders, ad units, sizes, domains or media types | one `Query` on `metrics` | `pk=SITE#{id}#{dimensionType}`, `sk BETWEEN H#{start} AND H#{end}` |
+| AP4 | Any range of whole calendar days (one or more), same dimensions | one `Query` on `metrics` | `sk BETWEEN D#{first day} AND D#{day after the last}` |
+| AP5 | Which bidders (ad units, sizes, geos...) exist? | `Query` on `sites` | `pk=SITE#{id}`, `begins_with(sk, 'DIM#bidder#')` |
+| AP6 | Geos, ad units or devices of one bidder | AP3 or AP4 | `pk=SITE#{id}#bidderGeo#{bidder}` |
+| AP7 | Geos or devices of the whole site | AP5, then one AP6 per bidder, in parallel | the one fan-out of this design |
+| AP8 | Raw events of a site in an hour | `ListObjectsV2` on S3 | prefix `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/` |
+
+"Top bidders" is AP3 or AP4 plus a sum and a sort in the application.
+
+The end of a range is exclusive. `BETWEEN` includes both limits, but `H#2026-01-02T10` sorts before `H#2026-01-02T10#rubicon`, so passing the end hour without a value leaves that hour out. A 24-hour window returns 24 hours, not 25. To include the current hour, `end` is the next UTC hour and `start` is `end` minus the hours of the window.
 
 AP1 needs no secondary index: the SDK sends the `clientId` (the site id) together with the `apiKey`, so the item is found by its primary key and the hash is compared. A lookup by `apiKey` alone would need a global secondary index or a key item; that is not part of this flow.
 
-The 48-hour boundary between rolling (hourly) and calendar (daily) reads is a lab rule: short windows read hourly rows (UTC), long ranges read daily rows (site-local day).
+Hourly rows for rolling windows up to 48 hours and daily rows for whole days is a lab rule. Calendar ranges are computed from the site-local date, not from the UTC date.
 
-### B1.6 - Production topics this design raises
+### B1.7 - Production topics this design raises
 
-1. **Hot item.** Every event of a busy site adds to the same `global` hourly item. A DynamoDB partition is designed for up to 1,000 write units and 3,000 read units per second ([partition key design](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html); that page gives no separate per-item limit). Two mitigations: aggregate before writing (events go to a queue and a worker adds them up and flushes about once a minute, so an item is written about once a minute and not once per event; we build that in step 3), or write sharding: a suffix `#s0` to `#sN` in `pk`, and sum the shards on read. We keep the key simple and aggregate before writing in step 3.
-2. **Write amplification.** One batch touches the global item plus one item per bidder, ad unit, size, bidderGeo and bidderAdUnit involved, in both an hourly and a daily row. `BatchWriteItem` cannot help: it only puts or deletes, replaces whole items and cannot add to a counter ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html): up to 25 put or delete requests, 16 MB, no updates). Counters need `UpdateItem`, one call per item. The seed in B3 can use `BatchWriteItem` only because it writes already-aggregated rows.
-3. **Hourly and daily rows.** Two options: write both when aggregating (simple, twice the writes), or a roll-up job that builds daily rows from hourly rows (a scheduled job). The seed writes both; the ingestion path is decided in step 3.
-4. **Retention.** Hourly rows expire after `max(hourlyRetentionDays, liveWindowDays)` days (7 by default, our own choice for the lab); retention never goes below the live window, and it must stay above 2 days because the rolling window reads up to 48 hours of hourly rows. Daily rows have no TTL in this lab; in production their growth is a cost to review.
-5. **TTL is asynchronous.** The timestamp must be a Number in epoch seconds, items with another type are ignored, and DynamoDB deletes expired items "within a few days of their expiration time" ([Time to Live](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/howitworks-ttl.html)). The page says to use filter expressions to remove expired items from `Query` and `Scan` results. So reads must not rely on TTL for correctness: AP3 filters `expiresAt` if the rolling window may reach expired rows. The emulator cannot show the deletion in hours (lesson gap 1).
-6. **Limits to respect.** Item size 400 KB, partition key value 2048 bytes and sort key value 1024 bytes ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html)). Ingestion must also bound the size of each event and reject values that would break a key (for example a `|` inside a bidder name); the exact bounds are decided in step 3.
-7. **Loader.** `BatchWriteItem` can return `UnprocessedItems`; the loader must resend them with exponential backoff, and one call must not contain two operations on the same item ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html)).
+1. **Hot partition.** All bidder rows of a site share one partition key, and every event also adds to the same `global` item. A DynamoDB partition is designed for up to 1,000 write units and 3,000 read units per second ([partition key design](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html); that page gives no separate per-item limit). Two mitigations: aggregate before writing (events go to a queue and a worker adds them up and flushes about once a minute, so an item is written about once a minute and not once per event; we build that in step 3), or write sharding: a suffix `#s0` to `#sN` in `pk`, and sum the shards on read. We keep the key simple and aggregate before writing in step 3.
+2. **Retries count twice.** `ADD` is not idempotent: if a batch is sent again after a timeout, the counters grow again, and AWS documents that atomic counters can overcount ([atomic counters](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html#WorkingWithItems.AtomicCounters)). The same event can also arrive in two different batches, so step 3 must drop repeated events too, not only repeated batches. Aggregating first does not fix it: a flush that fails halfway has the same problem. Options for step 3: a marker item per batch written in the same transaction as the counters, or rebuilding the row from raw events and writing it with `SET`. B4 shows the double count by sending a batch twice.
+3. **Write amplification.** One batch touches the global item plus one item per value of the other eight dimensions, in both an hourly and a daily row. More dimensions mean more writes per batch: that is the cost of tracking them. `BatchWriteItem` cannot help: it only puts or deletes, replaces whole items and cannot add to a counter ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html): up to 25 put or delete requests, 16 MB, no updates). Counters need `UpdateItem`, one call per item. The seed in B3 can use `BatchWriteItem` only because it writes already-aggregated rows.
+4. **Hourly and daily rows.** Both are written from the events. A roll-up job that builds daily rows from hourly rows would halve the writes, but it is wrong for sites whose offset is not a whole number of hours (B1.3).
+5. **Retention.** Hourly rows expire after `max(hourlyRetentionDays, liveWindowDays)` days (7 by default, our own choice for the lab); retention never goes below the live window, and it must stay above 2 days because the rolling window reads up to 48 hours of hourly rows. After that only the daily rows remain. Daily rows have no TTL in this lab; in production their growth is a cost to review.
+6. **TTL is asynchronous.** The timestamp must be a Number in epoch seconds, items with another type are ignored, and DynamoDB deletes expired items "within a few days of their expiration time" ([Time to Live](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/howitworks-ttl.html)). The page says to use filter expressions to remove expired items from `Query` and `Scan` results. So reads must not rely on TTL for correctness: AP3 filters `expiresAt` if the rolling window may reach expired rows. A filter does not lower the cost, because it is applied after the items are read ([filter expressions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html)). The emulator cannot show the deletion in hours (lesson gap 1).
+7. **Limits to respect.** Item size 400 KB, partition key value 2048 bytes and sort key value 1024 bytes ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html)). One `Query` response holds up to 1 MB, counted before the filter ([pagination](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.Pagination.html)), so a site with many ad units needs several pages: the reader must follow `LastEvaluatedKey`. Ingestion must also bound the size of each event and the number of values per dimension; the exact bounds are decided in step 3.
+8. **Loader.** `BatchWriteItem` can return `UnprocessedItems`; the loader must resend them with exponential backoff, and one call must not contain two operations on the same item ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html)).
 
-### B1.7 - Simplifications of the lab
+### B1.8 - What the seed must do (B3)
 
-- Revenue in the seed is summed on `bidWon`. A production system would count it only once the ad is confirmed rendered, because a won bid can fail to render. This is a deliberate simplification, recorded in the ADR.
+- Random seed and base date are parameters. Everything that identifies or dates a record comes from them (`siteId`, `apiKey`, `batchId`, `adId`, `updatedAt`, `firstSeen`), so a second run with the same values writes the same rows and the same S3 objects. With other values, run the delete and create scripts first, or old and new data mix.
+- Choose a base date close to today: hourly rows expire 7 days after their hour. The loader skips hourly rows that have already expired and warns if none is left. The queries of B4 take their window from the base date, not from the clock.
+- Generate events first, then compute both hourly and daily rows from them.
+- Include one site at +05:30 and one with daylight saving time.
+- Events look like the ones a real SDK sends: `size` (text, `300x250`) only on `bidResponse`, `bidWon` and `renderAd`; `mediaType` only on `bidResponse` and `bidWon`; domain, geo and device type on all.
+- The domain of each event is the domain of its site, so `domain` normally has one value per site.
+- At most one event per type, auction, bidder and ad unit.
+- `trackRenders` on in the sites that report revenue, and one site with it off to show "no data".
+- One constant sampling rate per site.
+
+### B1.9 - Notes and open points
+
 - `apiKey` is stored as a hash, not in clear.
 - No user model yet (RDS in step 6).
-
-### B1.8 - Facts not verified here
-
-- The 1 MB limit of a single `Query` response was not found in the pages read, so the lab does not rely on it; paging with `LastEvaluatedKey` is handled in B4.
+- To be decided by the lab owner: storing the distribution of CPM per bidder (today only the sum is stored; the distribution can be rebuilt from raw events while they exist) and recording consent-blocking events. Either one can be added without changing the keys.
 - Gap 4 (counters on a table with secondary indexes) stays open. The planned tables have no secondary index, so the design does not depend on it. A small hand test is planned in B4.
 
 ## Part B2 - Create the resources
@@ -277,7 +351,7 @@ You do not need to load `env.ps1` first: the scripts do it. The variables stay i
 - **Guard.** The scripts stop unless the account is `000000000000`. They also stop if `AWS_ENDPOINT_URL_DYNAMODB` or `AWS_ENDPOINT_URL_S3` is set: a service-specific endpoint takes precedence over `AWS_ENDPOINT_URL` ([service-specific endpoints](https://docs.aws.amazon.com/sdkref/latest/guide/feature-ss-endpoints.html)), and the account check only calls STS.
 - **Idempotent.** "Create if missing" lets you rerun after a half-finished run. An existing table is also checked for key names, key types and billing mode, because a right name with a wrong shape fails later and far from the cause. TTL is read before it is enabled, because enabling it twice fails (`ValidationException: TimeToLive is already enabled`, observed on the emulator).
 - **Lifecycle.** `put-bucket-lifecycle-configuration` replaces the whole configuration of the bucket. A second rule added by hand would be lost, so all rules of a bucket belong in one place.
-- **7 days of raw events** (`-RawRetentionDays` changes it). Longer retention means more storage cost and more user data to protect; shorter means less time to notice a bug and reprocess.
+- **7 days of raw events** (`-RawRetentionDays` changes it). Longer retention means more storage cost and more user data to protect; shorter means less time to notice a bug and reprocess. The value is not remembered: running the script again without the parameter sets it back to 7.
 - **Only key attributes are declared.** DynamoDB is schemaless apart from the keys, so `attribute-definitions` lists `pk` and `sk` only.
 - **Quoted shorthand.** In PowerShell, `AttributeName=pk,AttributeType=S` passed through a function without quotes is split at the comma and the CLI rejects it.
 - **Imperative script now, CDK in step 4.** A script shows each API call. It keeps no record of what it created, does not detect most drift and cannot roll back. Infrastructure as code solves that, and you will compare both.
@@ -288,4 +362,4 @@ Deletion protection and point-in-time recovery on the tables; an explicit choice
 
 ## Next
 
-B3: the fake data generator and loader, after B2 is approved.
+B3: the fake data generator and loader (requirements in B1.8), pending approval.

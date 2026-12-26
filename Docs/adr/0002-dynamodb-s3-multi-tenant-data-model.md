@@ -1,7 +1,7 @@
 # ADR 0002 - Multi-tenant data model on DynamoDB and S3
 
 - Status: Proposed (becomes Accepted after the access patterns are verified in B4)
-- Date: 2026-12-25
+- Date: 2026-12-25, revised 2026-12-26 after the architecture and migration parity reviews
 - Step: 2 (see [lesson 02](../Learn/02-s3-dynamodb-tenant-model.md), Part B)
 
 ## Context
@@ -11,10 +11,16 @@ The platform we migrate keeps live counters in a Redis time-series store, cold s
 ## Decision
 
 - **Pool tenancy.** All sites share the same tables and bucket. The `siteId` is the first part of every key.
-- **`prebid-lab-sites`** (DynamoDB, on-demand): `pk=SITE#{siteId}`; `sk=META` (site, hashed `apiKey`, settings) or `sk=DIM#{type}#{value}` (which bidders, ad units, geos and sizes exist).
-- **`prebid-lab-metrics`** (DynamoDB, on-demand): `pk=SITE#{siteId}#{dimensionType}#{dimensionValue}`; `sk=H#{UTC hour}` or `D#{site-local date}`. Integer counters updated with `UpdateItem ADD`; revenue and CPM sums as integer cents. Hourly rows carry `expiresAt` (epoch seconds) and TTL; daily rows do not expire.
-- **`prebid-lab-raw-events`** (S3): `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, one object per event batch, with one lifecycle rule for the `raw/` prefix that expires objects after 7 days (a lab value: the same window as the hourly rows, enough to reprocess a recent error without keeping events that may hold user data for longer).
-- Users and `UserSite` are out of scope until RDS (step 6).
+- **`prebid-lab-sites`** (DynamoDB, on-demand): `pk=SITE#{siteId}`; `sk=META` (site, hashed `apiKey`, IANA time zone, settings) or `sk=DIM#{type}#{value}` (which values of each dimension exist).
+- **`prebid-lab-metrics`** (DynamoDB, on-demand), dimension value in the sort key:
+  - `global`, `bidder`, `adunit`, `size`, `domain`, `mediaType`: `pk=SITE#{siteId}#{dimensionType}`, `sk=H#{UTC hour}#{value}` or `D#{site-local date}#{value}`.
+  - `bidderGeo`, `bidderAdUnit`, `bidderDevice`: `pk=SITE#{siteId}#{dimensionType}#{bidder}`, same `sk` with the geo, ad unit or device as the value.
+- **Counters** are integers updated with `UpdateItem ADD`. The source event of each one, the formulas and the dimensions that store it are defined in lesson 02, B1.4.
+- **Money** is stored as the sum of CPM in USD times 100, rounded per event. It is not cents earned: earned USD = value / 100 / 1000. `revenue` adds on `bidWon`; `renderedRevenue` adds when the render of that win is confirmed, and is the figure to report. The confirmation uses the time of the render and the dimension values of the win.
+- **Time.** Hourly rows use the UTC hour. Daily rows use the site-local date of the exact event time and are computed from events, not from hourly rows. Hourly rows carry `expiresAt` (start of the hour plus the retention, epoch seconds) and TTL; daily rows do not expire.
+- **`prebid-lab-raw-events`** (S3): `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, by UTC hour of the event, one object per batch and hour, with a `batchId` that does not change on retry. Every accepted event is stored, also the types that no counter uses. One lifecycle rule for the `raw/` prefix expires objects after 7 days (a lab value: the same window as the hourly rows, enough to reprocess a recent error without keeping events that may hold user data for longer).
+- Users and their access to sites arrive with RDS (step 6).
+- Not handled for now, by decision of the lab owner: invalid traffic metrics and currency conversion. Still to be decided by the owner: distribution of CPM per bidder and consent-blocking events; neither would change the keys.
 
 ## Alternatives considered
 
@@ -23,23 +29,31 @@ Compared on paper only; none was run in the emulator.
 | Decision | Chosen | Alternative | Why not (for now) |
 |----------|--------|-------------|-------------------|
 | Tenancy | Pool: shared tables, `siteId` in every key | Silo: a table and bucket per site | More resources to create, tag and monitor per site; the isolation benefit can wait for a tenant that needs it |
-| Counter writes | Aggregate before writing, simple key | Write sharding: suffix on `pk`, sum on read | Sharding makes every read a fan-out; keep it for an item that stays hot after aggregation |
-| Hourly and daily rows | Seed both; ingestion path decided in step 3 | Roll-up job from hourly to daily | Needs a scheduled runtime that does not exist yet |
-| Raw events | One object per batch | One object per event | More requests and more small objects |
+| Place of the dimension value | In `sk`: one query returns all bidders of a site | In `pk`: one partition per bidder | Cheaper to read one bidder and spreads the writes, but the main screens would need one query per value |
+| Counter writes | Aggregate before writing, simple key | Write sharding: suffix on `pk`, sum on read | Sharding makes every read a fan-out; keep it for a partition that stays hot after aggregation |
+| Hourly and daily rows | Write both from the events | Roll-up job from hourly to daily | Half the writes, but local midnight falls inside a UTC hour for offsets such as +05:30, and an hourly row cannot be split |
+| Site time | IANA time zone name | Fixed offset in minutes | Wrong day boundaries for part of the year where there is daylight saving time |
+| Raw events | One object per batch and hour | One object per event | More requests and more small objects |
 | S3 retention | One rule for `raw/` | One rule per site | The limit of 1,000 lifecycle rules per bucket ([S3 docs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html)) would cap the number of sites |
 
 ## Consequences
 
 Expected benefits (to be confirmed in B4):
 - One table serves hourly and daily reads, so there is no hot/cold merge at read time.
-- Each access pattern should be a single `GetItem` or a range `Query` on the primary key; no secondary index is planned.
-- On-demand billing means no capacity planning; the key design is the one a production system would start from.
+- Site totals and the list of all bidders, ad units, sizes, domains or media types are one range `Query` (several pages if it passes 1 MB). No secondary index is planned.
+- New counters and dimensions are new attributes or a new `dimensionType`: no key change and no migration. Their history starts when they are added, except for what raw events still cover.
+- On-demand billing means no capacity planning.
 
 Negative and risks:
-- Hot item: all events of a busy site add to the same global hourly item (partition limit of 1,000 write units per second). Needs aggregation before writing, or write sharding.
-- Write amplification: one batch updates many items, twice (hourly and daily), and `BatchWriteItem` cannot add to counters.
+- `UpdateItem ADD` is not idempotent: a retried batch counts twice. B4 must show it and step 3 must solve it (batch marker in the same transaction, or rebuild from raw events).
+- Hot partition: all bidders of a site share a partition key, and every event adds to the same global item (partition limit of 1,000 write units per second). Needs aggregation before writing, or write sharding.
+- Reading one bidder reads the rows of all bidders. Geos or devices of a whole site need one query per bidder.
+- Write amplification: one batch updates items in nine dimensions, twice (hourly and daily), and `BatchWriteItem` cannot add to counters.
+- `renderedWins` and `renderedRevenue` need a render to be matched with an earlier win, so step 3 needs state between batches.
+- For sites whose offset is not a whole number of hours, the hourly rows of a day may not add up to the daily row.
+- A CPM below 0.005 USD rounds to 0.
+- `size` and `mediaType` are known only when a bid answers, so fill rate and bid rate do not exist for them.
 - TTL and lifecycle expiry are asynchronous (a few days); reads must filter expired rows and not depend on them.
-- Daily rows never expire: storage grows without bound in production.
+- Hourly detail is lost after the retention; daily rows never expire, so storage grows without bound in production.
 - Pool tenancy shares capacity between tenants (noisy neighbour); isolation by IAM is not testable in the emulator and is left to step 7.
-- Deliberate simplifications: revenue is summed on `bidWon`, not after a confirmed render; `apiKey` is stored hashed.
 - Known gap: counters on a table with secondary indexes were not covered by the fidelity tests; the design has no such index.

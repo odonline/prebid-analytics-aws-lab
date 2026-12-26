@@ -32,11 +32,13 @@ C4Container
 
 ```text
 sites    pk SITE#{siteId}                              sk META | DIM#{type}#{value}
-metrics  pk SITE#{siteId}#{dimensionType}#{value}      sk H#{yyyy-MM-dd}T{HH} | D#{yyyy-MM-dd}
+metrics  pk SITE#{siteId}#{dimensionType}[#{bidder}]   sk H#{yyyy-MM-dd}T{HH}#{value} | D#{yyyy-MM-dd}#{value}
 raw      raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl
 ```
 
 ## Notes
 
 - The `siteId` is the first part of every key: that is how tenants are separated in the pool model.
-- Users and `UserSite` are not here; they arrive with RDS in step 6.
+- `#{bidder}` is in the `pk` only for `bidderGeo`, `bidderAdUnit` and `bidderDevice`.
+- `HH` is the UTC hour of the event; the `D#` date is local to the site.
+- Users and their access to sites are not here; they arrive with RDS in step 6.

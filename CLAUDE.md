@@ -73,7 +73,7 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
   includes learning scaling and production infrastructure. Mapping approved:
   DynamoDB `Metrics` (hourly and daily counters per site and dimension, TTL on
   hot rows), DynamoDB `Sites`, S3 `raw/{siteId}/{yyyy}/{MM}/{dd}/{hh}/`;
-  users and UserSite wait for RDS (step 6).
+  users and their access to sites wait for RDS (step 6).
 - Part A of lesson 02 done: emulator capability check with the `aws-emulator`
   skill (installed for Claude Code) plus the hand-check script
   scripts/step02-capability-check.ps1 (13 checks, 0 failed on emulator 1.0.1393;
@@ -90,4 +90,10 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
 - B2 done: scripts/step02-create-resources.ps1 and step02-delete-resources.ps1
   (shared scripts/lab-common.ps1), run on the emulator. Raw retention: 7 days.
   amazon-dynamodb skill evaluated and not installed.
-- Next: B3, pending approval.
+- B1 revised after the architecture and parity reviews, and approved: dimension value in the
+  `sk` of metrics, counters defined in lesson 02 B1.4, daily rows from the exact
+  event time. I decide what the lab leaves out; do not assume omissions. Out for
+  now: invalid traffic and currency conversion. All other tracked data is in. Waiting for my decision:
+  CPM distribution per bidder, consent-blocking events, and the features outside
+  the plan (alerts, anomalies, throttling, bid floors, AI).
+- Next: B3 (requirements in lesson 02 B1.8), pending approval.
