@@ -24,6 +24,7 @@ The person behind the lab is learning what a Tech Lead / Architect role asks for
 5. **Documentation**: is every command, code and config in a lesson, with its why and production implications? Are ADR and C4 still accurate?
 6. **Safety**: no secrets, real data or reference-project content; emulator only, bound to 127.0.0.1.
 7. **Commits**: small, one topic, explicit paths.
+8. **Skills**: if this part touches a topic in `Docs/skills-radar.md`, was the candidate evaluated and the user asked? No skill installed without that.
 
 ## Reply
 

@@ -33,6 +33,9 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
 - Audit gate: before starting each part of a step and before each commit,
   run the `step-auditor` agent (.claude/agents/step-auditor.md) with the
   plan or the changes. Resolve ADJUST items; on STOP, ask me.
+- Skills: before starting a part, check Docs/skills-radar.md. If a candidate
+  matches the topic, evaluate it with that file's checklist (emulator safety
+  first) and ask me before installing.
 - Commit after each completed task (small, one topic per commit, explicit
   file paths, never secrets). Docs go in Docs/Learn (lessons), Docs/adr
   (ADRs) and Docs/c4 (C4 diagrams in Mermaid).
