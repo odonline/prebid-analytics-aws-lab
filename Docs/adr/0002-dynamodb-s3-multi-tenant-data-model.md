@@ -54,7 +54,7 @@ Negative and risks:
 - Reading one bidder reads the rows of all bidders. Geos or devices of a whole site need one query per bidder.
 - Write amplification: one batch updates items in eleven dimensions, twice (hourly and daily), and `BatchWriteItem` cannot add to counters.
 - `renderedWins`, `renderedRevenue` and the size mismatch counters need a render to be matched with its win, so step 3 needs state between batches. `renders` does not wait for the win.
-- `renderSize` can be compared with the ad server only for Prebid line items and after correcting for sampling. Subtracting the mismatches removes known differences only: renders with no size stay in, and a technical size such as `1x1` counts as a difference. The rows do not say which bid size became which render size; that pair can be read only from raw events, for 7 days.
+- `renderSize` can be compared with the ad server only for Prebid line items and after correcting for sampling. Subtracting the mismatches removes known differences only: renders with no size, or with a value such as `fluid` or `0x0`, stay in, and a technical size such as `1x1` counts as a difference. The rows do not say which bid size became which render size; that pair can be read only from raw events, for 7 days.
 - For sites whose offset is not a whole number of hours, the hourly rows of a day may not add up to the daily row.
 - A CPM below 0.005 USD rounds to 0. The CPM distribution keeps ranges, not exact prices.
 - `size` and `mediaType` are known only when a bid answers, and `renderSize` only when an ad renders, so fill rate and bid rate do not exist for them. By size, eCPM comes from `renderSize` and Prebid win rate from `size`.
