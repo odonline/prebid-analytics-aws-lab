@@ -5,7 +5,7 @@ Goal: move the analytics data of the base Prebid analytics platform onto S3 and 
 This lesson is written in parts as the step progresses.
 
 - Part A (this file, below): check that the emulator supports what the design needs.
-- Part B (not written yet): the data model, seed data and the commands to create and query it.
+- Part B (in progress): the data model (B1, written), then the scripts, seed data and queries (B2 to B4, not written yet).
 
 ## Part A - Can the emulator do what the design needs?
 
@@ -49,7 +49,7 @@ The operations come from the data model we plan (Part B): per-site hourly and da
 
 | Service | Operation | Why the design needs it |
 |---------|-----------|-------------------------|
-| DynamoDB | `CreateTable` | `Sites` and `Metrics` tables, on-demand billing |
+| DynamoDB | `CreateTable` | `prebid-lab-sites` and `prebid-lab-metrics` tables, on-demand billing |
 | DynamoDB | `PutItem`, `GetItem` | site records, point reads |
 | DynamoDB | `UpdateItem` with `ADD` | atomic counters (requests, wins, revenue) |
 | DynamoDB | `Query` on the sort key | a time range of one dimension |
@@ -128,6 +128,119 @@ Check the version with `docker run --rm --entrypoint aws-emulator aws-emulator -
 
 The skill deletes its corpus clone. The score report and working files stay in a temporary folder of the AI session, not in the repo.
 
+## Part B - Data model
+
+Part B is split in four sub-parts, each ending with a commit:
+
+- B1 (this section): the design. No commands yet. The decision is recorded as [ADR 0002](../adr/0002-dynamodb-s3-multi-tenant-data-model.md) (status `Proposed`) and a draft diagram in [C4 step 2](../c4/02-data-model.md).
+- B2: scripts that create the tables, TTL and bucket.
+- B3: fake data generator and loader.
+- B4: run the access patterns, verify the results, then mark the ADR `Accepted`.
+
+### B1.1 - What we are replacing
+
+The platform we migrate keeps live counters in a Redis time-series store and cold summaries in SQL tables. This repo is public, so the lessons describe the roles and our own design, not the internal names of that project.
+
+| Role in the platform | In this lab |
+|----------------------|-------------|
+| live counters in hourly buckets | `prebid-lab-metrics`, hourly rows with TTL |
+| cold summaries by hour and by day | `prebid-lab-metrics`, same table: hourly and daily rows |
+| which dimension values exist (bidders, ad units, ...) | `prebid-lab-sites`, `DIM#` items |
+| tenant and per-site settings | `prebid-lab-sites`, `META` item |
+| optional raw event backup | S3 objects |
+| dashboard users and access | out of this step: RDS in step 6 |
+
+Because live and cold data share one table, there is no hot/cold merge at read time: a query reads one table.
+
+### B1.2 - Tenancy model: pool
+
+Tenant = site. Its id is the `clientId` (a UUID v4) the SDK already sends with every request. We use the pool model: every tenant shares the same tables and buckets, and the `siteId` is the first part of every key.
+
+| | Pool (chosen) | Silo (a table or bucket per site) |
+|---|---|---|
+| Cost and operations | one table to manage and monitor | many tables to create, tag and alarm |
+| Noisy neighbour | a busy site shares capacity with others | isolated |
+| Isolation | by key prefix and IAM conditions | by resource |
+| Onboarding a site | write one item | create infrastructure |
+
+Here we choose pool and write down the trade-off. Enforcing isolation in IAM with `dynamodb:LeadingKeys` cannot be tested in the emulator: the `aws-emulator` skill lists "not a security test target" among the emulator's limits by design (it never denies a request signed with its own keys), and the user guide says it does not check KMS key policies or S3 bucket policies ([Security](https://docs.aws.amazon.com/emulator/latest/userguide/security.html)). That belongs to step 7.
+
+### B1.3 - Tables
+
+All names have the prefix `prebid-lab-`. Billing mode is on-demand (`PAY_PER_REQUEST`): no capacity to plan, and scaling is automatic.
+
+**`prebid-lab-sites`**: key `pk` (string) and `sk` (string).
+
+| `pk` | `sk` | Attributes |
+|------|------|------------|
+| `SITE#{siteId}` | `META` | `name`, `domain`, `status`, `apiKeyHash` (SHA-256 hex), `timezoneOffset` (minutes), `settings` (map) |
+| `SITE#{siteId}` | `DIM#{type}#{value}` | `firstSeen` (epoch seconds). One item per bidder, ad unit, geo or size seen for the site |
+
+`settings` is a map we define for the lab: `samplingRate`, `liveWindowDays`, `hourlyRetentionDays`, and switches for the optional dimensions (`trackAdUnits`, `trackGeo`).
+
+**`prebid-lab-metrics`**: key `pk` (string) and `sk` (string).
+
+| Part | Format | Notes |
+|------|--------|-------|
+| `pk` | `SITE#{siteId}#{dimensionType}#{dimensionValue}` | `dimensionType` is `global`, `bidder`, `adunit`, `size`, `bidderGeo`, `bidderAdUnit`. Global uses the value `all`. For `bidderGeo` the value is `{bidder}\|{geo}` and for `bidderAdUnit` `{bidder}\|{adUnitCode}` |
+| `sk` hourly | `H#{yyyy-MM-dd}T{HH}` | UTC hour |
+| `sk` daily | `D#{yyyy-MM-dd}` | the site-local date, computed from the site's `timezoneOffset`. Hourly rows stay in UTC, so a day boundary is the only place where the offset matters |
+
+Attributes (numbers): the counters `requests`, `responses`, `wins`, `auctions`, `timeouts`, `errors`, `renders`, `viewables`, `cpmSum`, `responseTimeSum`, and `revenue`; plus `analyticsSamplingRate` (the effective rate of that bucket, set, not added), `updatedAt`, and on hourly rows `expiresAt`.
+
+Design rules of the lab:
+- Counters are integers. `revenue` and `cpmSum` are stored as the sum of CPM in USD times 100 (integer cents), so no floating point is added up.
+- Not every dimension stores every counter: `global` has no `cpmSum` or `responseTimeSum` (averages are derived from the bidder rows), `size` keeps a narrower set, and `bidderGeo` and `bidderAdUnit` keep `requests`, `responses`, `wins`, `revenue`, `cpmSum` and `errors`. The writer enforces this, not DynamoDB.
+- The key format accepts any other dimension type (for example domain or media type) without a schema change. Decision: the lab uses only the six types above.
+- `expiresAt` is a Number in epoch seconds on hourly rows only; TTL is enabled on that attribute.
+
+### B1.4 - Raw events in S3
+
+Bucket `prebid-lab-raw-events` (bucket names are global on real AWS, so a real deployment needs a unique suffix).
+
+Key: `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`. Each object is a batch of events, one JSON object per line. Why a batch and not one object per event: S3 charges per request and the SDK already sends batches. The `batchId` in the key makes a retry write the same key, so it is idempotent. Prefixes by site and hour make "events of site X in hour H" a prefix listing.
+
+Retention uses a lifecycle rule. S3 allows up to 1,000 rules per bucket and the limit is not adjustable ([Lifecycle configuration elements](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html)), so one rule per site (prefix `raw/{siteId}/`) would cap the number of sites at 1,000. In the lab one rule covers the whole `raw/` prefix. Alternatives for per-site retention: object tags and a rule per retention class, or one bucket per class.
+
+### B1.5 - Access patterns
+
+In this table `sites` and `metrics` are short for `prebid-lab-sites` and `prebid-lab-metrics`.
+
+| # | Question | Operation | Key condition |
+|---|----------|-----------|---------------|
+| AP1 | Is this `apiKey` valid for this site? | `GetItem` on `sites` | `pk=SITE#{clientId}`, `sk=META`, compare `apiKeyHash` and `status` |
+| AP2 | Add a batch of events | `UpdateItem ... ADD` on `metrics` (per dimension, hourly and daily), `PutItem` of a new `DIM#` item with `attribute_not_exists`, `PutObject` to S3 | see B1.6 |
+| AP3 | Rolling window, up to 48 h, one dimension | `Query` on `metrics` | `pk=...`, `sk BETWEEN H#start AND H#end` |
+| AP4 | Calendar range, more than 48 h | `Query` on `metrics` | `sk BETWEEN D#start AND D#end` |
+| AP5 | Which bidders (ad units, sizes, geos) exist? | `Query` on `sites` | `pk=SITE#{id}`, `begins_with(sk, 'DIM#bidder#')` |
+| AP6 | Top bidders for the dashboard | AP5, then one AP3 or AP4 per bidder, in parallel | one query per bidder is the cost of this key design |
+| AP7 | Raw events of a site in an hour | `ListObjectsV2` on S3 | prefix `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/` |
+
+AP1 needs no secondary index: the SDK sends the `clientId` (the site id) together with the `apiKey`, so the item is found by its primary key and the hash is compared. A lookup by `apiKey` alone would need a global secondary index or a key item; that is not part of this flow.
+
+The 48-hour boundary between rolling (hourly) and calendar (daily) reads is a lab rule: short windows read hourly rows (UTC), long ranges read daily rows (site-local day).
+
+### B1.6 - Production topics this design raises
+
+1. **Hot item.** Every event of a busy site adds to the same `global` hourly item. A DynamoDB partition is designed for up to 1,000 write units and 3,000 read units per second ([partition key design](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html); that page gives no separate per-item limit). Two mitigations: aggregate before writing (events go to a queue and a worker adds them up and flushes about once a minute, so an item is written about once a minute and not once per event; we build that in step 3), or write sharding: a suffix `#s0` to `#sN` in `pk`, and sum the shards on read. We keep the key simple and aggregate before writing in step 3.
+2. **Write amplification.** One batch touches the global item plus one item per bidder, ad unit, size, bidderGeo and bidderAdUnit involved, in both an hourly and a daily row. `BatchWriteItem` cannot help: it only puts or deletes, replaces whole items and cannot add to a counter ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html): up to 25 put or delete requests, 16 MB, no updates). Counters need `UpdateItem`, one call per item. The seed in B3 can use `BatchWriteItem` only because it writes already-aggregated rows.
+3. **Hourly and daily rows.** Two options: write both when aggregating (simple, twice the writes), or a roll-up job that builds daily rows from hourly rows (a scheduled job). The seed writes both; the ingestion path is decided in step 3.
+4. **Retention.** Hourly rows expire after `max(hourlyRetentionDays, liveWindowDays)` days (7 by default, our own choice for the lab); retention never goes below the live window, and it must stay above 2 days because the rolling window reads up to 48 hours of hourly rows. Daily rows have no TTL in this lab; in production their growth is a cost to review.
+5. **TTL is asynchronous.** The timestamp must be a Number in epoch seconds, items with another type are ignored, and DynamoDB deletes expired items "within a few days of their expiration time" ([Time to Live](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/howitworks-ttl.html)). The page says to use filter expressions to remove expired items from `Query` and `Scan` results. So reads must not rely on TTL for correctness: AP3 filters `expiresAt` if the rolling window may reach expired rows. The emulator cannot show the deletion in hours (lesson gap 1).
+6. **Limits to respect.** Item size 400 KB, partition key value 2048 bytes and sort key value 1024 bytes ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html)). Ingestion must also bound the size of each event and reject values that would break a key (for example a `|` inside a bidder name); the exact bounds are decided in step 3.
+7. **Loader.** `BatchWriteItem` can return `UnprocessedItems`; the loader must resend them with exponential backoff, and one call must not contain two operations on the same item ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html)).
+
+### B1.7 - Simplifications of the lab
+
+- Revenue in the seed is summed on `bidWon`. A production system would count it only once the ad is confirmed rendered, because a won bid can fail to render. This is a deliberate simplification, recorded in the ADR.
+- `apiKey` is stored as a hash, not in clear.
+- No user model yet (RDS in step 6).
+
+### B1.8 - Facts not verified here
+
+- The 1 MB limit of a single `Query` response was not found in the pages read, so the lab does not rely on it; paging with `LastEvaluatedKey` is handled in B4.
+- Gap 4 (counters on a table with secondary indexes) stays open. The planned tables have no secondary index, so the design does not depend on it. A small hand test is planned in B4.
+
 ## Next
 
-Part B: data model and seed data. Ready to start, pending approval.
+B2: scripts that create the tables, the TTL and the bucket, once B1 is approved.

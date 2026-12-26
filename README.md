@@ -19,7 +19,7 @@ Then follow the lessons in order, starting at [lesson 00](Docs/Learn/00-prerequi
 |------|-------|--------|--------|
 | 0 | Prerequisites | [00](Docs/Learn/00-prerequisites.md) | Done |
 | 1 | AWS Emulator in Docker + AWS CLI | [01](Docs/Learn/01-aws-emulator-docker.md) | Done |
-| 2 | S3 and DynamoDB, per-tenant data model | [02](Docs/Learn/02-s3-dynamodb-tenant-model.md) (part A) | In progress |
+| 2 | S3 and DynamoDB, per-tenant data model | [02](Docs/Learn/02-s3-dynamodb-tenant-model.md) (parts A and B1) | In progress |
 | 3 | TypeScript API | - | Planned |
 | 4 | CDK | - | Planned |
 | 5 | React dashboard | - | Planned |

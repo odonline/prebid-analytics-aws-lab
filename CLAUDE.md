@@ -67,4 +67,12 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
   scripts/step02-capability-check.ps1 (13 checks, 0 failed on emulator 1.0.1393;
   gaps left open: TTL and lifecycle deletion, counters with secondary indexes).
   Image rebuilt to 1.0.1393 (latest release at the time).
-- Next: part B (data model, seed data), pending approval.
+- Part B1 (data model design) done and approved: ADR 0002 (Proposed) and C4
+  02 (draft) in Docs. Tables prebid-lab-sites and prebid-lab-metrics, bucket
+  prebid-lab-raw-events. Plan: B2 create-resources scripts, B3 seed generator
+  and loader (no npm packages, no SDK yet), B4 run the access patterns and
+  verify; the ADR becomes Accepted after B4. Pause for approval between
+  sub-parts, and after B3. Run lesson-reviewer when part B closes.
+- Emulator image is 1.0.1393; the container is stopped at session end, start
+  it with emulator/run.ps1 and set variables with . .\emulator\env.ps1.
+- Next: B2, pending approval.
