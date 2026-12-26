@@ -94,6 +94,8 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
   `sk` of metrics, counters defined in lesson 02 B1.4, daily rows from the exact
   event time. I decide what the lab leaves out; do not assume omissions. Out for
   now: invalid traffic and currency conversion. All other tracked data is in. Waiting for my decision:
-  CPM distribution per bidder, consent-blocking events, and the features outside
+  consent-blocking events, and the features outside
   the plan (alerts, anomalies, throttling, bid floors, AI).
-- Next: B3 (requirements in lesson 02 B1.8), pending approval.
+- CPM distribution per bidder added to v1 (dimension `bidderCpm`, per ad unit,
+  one attribute per price range).
+- Next: B3 (requirements in lesson 02 B1.8), approved.
