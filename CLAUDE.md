@@ -112,4 +112,10 @@ anomalies, bidder throttling, bid floors, AI analysis.
   Only sizes of {width}x{height} above 0 are compared.
 - Render-to-win match, decided by me: by adId; by auction, bidder and ad unit only
   when neither event has an adId. We prefer to report too little revenue.
-- Next: B4 (access patterns), not approved yet.
+- Events of another domain, decided by me: dropped once at the input of the ingestion;
+  nothing else checks the domain.
+- B4 done: scripts/step02-access-patterns.ps1 (28 checks), step02-double-count.ps1 and
+  step02-index-counters.ps1, run on the emulator; seed data unchanged. ADR 0002 still
+  Proposed. Pending, from the other session: lab-verifier, migration-parity-reviewer,
+  architecture-reviewer on ADR 0002, lesson-reviewer to close part B.
+- Next: step 3 (TypeScript API), not approved yet.
