@@ -261,7 +261,7 @@ Formulas (percentages from 0 to 100; a zero denominator returns 0; fill rate and
 | Average CPM (USD) | `cpmSum / responses / 100` |
 | Average response time (ms) | `responseTimeSum / responses` |
 
-Not handled for now, by decision of the lab owner: invalid traffic metrics and currency conversion. Invalid-traffic events never add to these counters, and fake events use USD only. Both can be added later as new attributes or a new `dimensionType`, without changing the keys.
+Not handled for now, by decision of the lab owner: invalid traffic metrics, currency conversion and consent-blocking events. Invalid-traffic events never add to these counters, and fake events use USD only. They can be added later as new attributes or a new `dimensionType`, without changing the keys.
 
 ### B1.5 - Raw events in S3
 
@@ -331,7 +331,6 @@ Hourly rows for rolling windows up to 48 hours and daily rows for whole days is 
 
 - `apiKey` is stored as a hash, not in clear.
 - No user model yet (RDS in step 6).
-- To be decided by the lab owner: recording consent-blocking events. They can be added without changing the keys.
 - Gap 4 (counters on a table with secondary indexes) stays open. The planned tables have no secondary index, so the design does not depend on it. A small hand test is planned in B4.
 
 ## Part B2 - Create the resources

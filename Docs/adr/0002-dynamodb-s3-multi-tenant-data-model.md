@@ -21,7 +21,7 @@ The platform we migrate keeps live counters in a Redis time-series store, cold s
 - **Time.** Hourly rows use the UTC hour. Daily rows use the site-local date of the exact event time and are computed from events, not from hourly rows. Hourly rows carry `expiresAt` (start of the hour plus the retention, epoch seconds) and TTL; daily rows do not expire.
 - **`prebid-lab-raw-events`** (S3): `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, by UTC hour of the event, one object per batch and hour, with a `batchId` that does not change on retry. Every accepted event is stored, also the types that no counter uses. One lifecycle rule for the `raw/` prefix expires objects after 7 days (a lab value: the same window as the hourly rows, enough to reprocess a recent error without keeping events that may hold user data for longer).
 - Users and their access to sites arrive with RDS (step 6).
-- Not handled for now, by decision of the lab owner: invalid traffic metrics and currency conversion. Still to be decided by the owner: consent-blocking events, which would not change the keys.
+- Not handled for now, by decision of the lab owner: invalid traffic metrics, currency conversion and consent-blocking events. Adding them later would not change the keys.
 
 ## Alternatives considered
 

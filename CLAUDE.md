@@ -62,6 +62,9 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
 6. ECS, RDS, failure testing
 7. Short stint on real AWS: IAM, VPC, KMS, costs
 
+Later versions (v2, v3), not planned yet and not part of these steps: alerts,
+anomalies, bidder throttling, bid floors, AI analysis.
+
 ## Current state
 - Windows, Docker 29.1.3, Node 24.24.0, Git 2.41, AWS CLI 2.44.8
 - Emulator runs from emulator/Dockerfile on 127.0.0.1:9297; helper scripts
@@ -93,9 +96,8 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
 - B1 revised after the architecture and parity reviews, and approved: dimension value in the
   `sk` of metrics, counters defined in lesson 02 B1.4, daily rows from the exact
   event time. I decide what the lab leaves out; do not assume omissions. Out for
-  now: invalid traffic and currency conversion. All other tracked data is in. Waiting for my decision:
-  consent-blocking events, and the features outside
-  the plan (alerts, anomalies, throttling, bid floors, AI).
+  now: invalid traffic, currency conversion and consent-blocking events. All
+  other tracked data is in.
 - CPM distribution per bidder added to v1 (dimension `bidderCpm`, per ad unit,
   one attribute per price range).
 - Next: B3 (requirements in lesson 02 B1.8), approved.
