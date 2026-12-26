@@ -52,7 +52,8 @@ Test-Step 's3:GetObject' {
     if ((Get-Content (Join-Path $tmp 'out.txt') -Raw) -ne 'hello') { throw 'body mismatch' }
 } | Out-Null
 Test-Step 's3:ListObjectsV2 with Prefix' {
-    $n = aws s3api list-objects-v2 --bucket $bucket --prefix 'raw/site-1/2026/12/25/' --query 'KeyCount' --output text
+    # --no-paginate: with auto-pagination the CLI v2 drops KeyCount from the output.
+    $n = aws s3api list-objects-v2 --bucket $bucket --prefix 'raw/site-1/2026/12/25/' --no-paginate --query 'KeyCount' --output text
     if ($n -ne '1') { throw "expected KeyCount 1, got $n" }
 } | Out-Null
 $lifecycle = Write-Json 'lifecycle.json' @{ Rules = @(@{ ID = 'raw-retention'; Status = 'Enabled'; Filter = @{ Prefix = 'raw/' }; Expiration = @{ Days = 7 } }) }
@@ -132,5 +133,5 @@ aws dynamodb delete-table --table-name $table 2>$null | Out-Null
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 
 $script:results | Format-Table -AutoSize -Wrap
-$failed = ($script:results | Where-Object Result -eq 'FAIL').Count
+$failed = @($script:results | Where-Object Result -eq 'FAIL').Count
 Write-Host ("{0} checks, {1} failed" -f $script:results.Count, $failed)

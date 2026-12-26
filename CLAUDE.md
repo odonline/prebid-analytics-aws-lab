@@ -61,6 +61,7 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
   users and UserSite wait for RDS (step 6).
 - Part A of lesson 02 done: emulator capability check with the `aws-emulator`
   skill (installed for Claude Code) plus the hand-check script
-  scripts/step02-capability-check.ps1 (written, not yet run). Emulator image
-  is 1.0.1388, the latest release was v1.0.1393.
-- Next: run the hand check, then part B (data model, seed data).
+  scripts/step02-capability-check.ps1 (13 checks, 0 failed on emulator 1.0.1393;
+  gaps left open: TTL and lifecycle deletion, counters with secondary indexes).
+  Image rebuilt to 1.0.1393 (latest release at the time).
+- Next: part B (data model, seed data), pending approval.

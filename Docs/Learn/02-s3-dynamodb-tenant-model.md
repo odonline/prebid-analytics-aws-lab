@@ -60,7 +60,7 @@ The operations come from the data model we plan (Part B): per-site hourly and da
 
 ### Step 4 - Result of the check (option 1)
 
-Run on 2026-12-25 against release `v1.0.1393` (score report scored on commit `bb47e478`, sha256 of the report `544214ab81489e3b5da5d95afb749f2c9e364575a4d2e1279af4e0a893a3a8b2`). Corpus commit `f50b34c6`. The emulator we built in lesson 01 reports version `1.0.1388` (commit `928670c`), which is older than the release checked. Rebuilding the image would update it (see "Keeping the emulator current" below).
+Run on 2026-12-25 against release `v1.0.1393` (score report scored on commit `bb47e478`, sha256 of the report `544214ab81489e3b5da5d95afb749f2c9e364575a4d2e1279af4e0a893a3a8b2`). Corpus commit `f50b34c6`. The image first built in lesson 01 was `1.0.1388` (commit `928670c`), older than the release checked, so it was rebuilt (see "Keeping the emulator current" below). It now reports `1.0.1393`, commit `bb47e478`, the same commit the score report was made on.
 
 "Corpus traces" counts the traces in the single-service area of that service that call the operation; "passed" is how many of those passed in the report.
 
@@ -95,7 +95,7 @@ These are the points option 1 cannot confirm, with what each one means for the d
 
 ### Step 6 - Hand check (option 2)
 
-Run the script [scripts/step02-capability-check.ps1](../../scripts/step02-capability-check.ps1). It creates a temporary bucket and table, runs the operations above (including gap 3 (`BETWEEN`, `begins_with`), plus ADD counters, TTL enable, lifecycle rule and `BatchWriteItem`. It prints `PASS`/`FAIL` for each, and deletes everything.
+Run the script [scripts/step02-capability-check.ps1](../../scripts/step02-capability-check.ps1). It creates a temporary bucket and table, runs the operations above (including gap 3: `BETWEEN` and `begins_with` on a string sort key), plus ADD counters, TTL enable, a lifecycle rule and `BatchWriteItem`. It prints `PASS`/`FAIL` for each and deletes everything.
 
 1. Terminal 1: start the emulator, `.\emulator\run.ps1` (lesson 01).
 2. Terminal 2, from the repo root:
@@ -105,11 +105,13 @@ Run the script [scripts/step02-capability-check.ps1](../../scripts/step02-capabi
    .\scripts\step02-capability-check.ps1
    ```
 
-3. Expected: a table with every check `PASS` and the line `N checks, 0 failed`. If the account printed by the script's guard is not `000000000000`, it stops before touching anything: rerun `env.ps1`.
+3. Expected: a table with every check `PASS` and the line `13 checks, 0 failed`. If the account printed by the script's guard is not `000000000000`, it stops before touching anything: rerun `env.ps1`.
 
 Where the script cannot help: TTL deletion and lifecycle expiry need days to observe, so they stay as documented gaps (items 1 and 2 above).
 
-Status of this script: written and syntax-checked, not yet run against the emulator. If a check fails, record the exact error here and decide whether it is a script problem or an emulator limit (HTTP 501 `NotImplemented` means the operation is not implemented in that build).
+Result of the lab run (emulator `1.0.1393`, commit `bb47e478`, the same release as the score report): 13 checks, 0 failed. This closes gap 3 (`BETWEEN` and `begins_with` on a string sort key) and shows `ADD` counters working on a table with the key shape we plan (`pk` plus string `sk`). It is the test table of the script, not the final design, and it has no secondary indexes, so gap 4 (counters on a table with indexes) stays open until part B. It does not close gaps 1 and 2.
+
+Gotcha found while running it: the first run showed one `FAIL` on `ListObjectsV2` (`KeyCount` came back `None`). It was the script, not the emulator. With automatic pagination (the AWS CLI v2 default) the CLI did not return `KeyCount` in this lab (AWS CLI 2.44.8); `--no-paginate` returns it. Observed here, not checked against the AWS CLI pagination documentation. Confirmed by hand: paginated `KeyCount` is `None`, `--no-paginate` gives `1`, and `length(Contents)` gives `1`. When a check fails, first decide whether it is the script or the emulator: HTTP 501 `NotImplemented` means the operation is not implemented in that build; anything else is usually the call.
 
 ### Keeping the emulator current
 
@@ -128,4 +130,4 @@ The skill deletes its corpus clone. The score report and working files stay in a
 
 ## Next
 
-Part B: data model and seed data (to be written after the hand check passes).
+Part B: data model and seed data. Ready to start, pending approval.
