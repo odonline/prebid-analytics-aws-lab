@@ -100,4 +100,7 @@ anomalies, bidder throttling, bid floors, AI analysis.
   other tracked data is in.
 - CPM distribution per bidder added to v1 (dimension `bidderCpm`, per ad unit,
   one attribute per price range).
-- Next: B3 (requirements in lesson 02 B1.8), approved.
+- B3 written and run on the emulator: scripts/step02-seed-*.mjs and .ps1, output
+  in seed-output/ (git-ignored). Pending: lab-verifier and
+  migration-parity-reviewer on B3, run from the other session.
+- Next: B4 (access patterns), not approved yet.

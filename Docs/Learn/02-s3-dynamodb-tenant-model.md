@@ -5,7 +5,7 @@ Goal: move the analytics data of the base Prebid analytics platform onto S3 and 
 This lesson is written in parts as the step progresses.
 
 - Part A (this file, below): check that the emulator supports what the design needs.
-- Part B (in progress): the data model (B1) and the resource scripts (B2) are written; seed data and queries (B3, B4) are not.
+- Part B (in progress): the data model (B1), the resource scripts (B2) and the seed data (B3) are written; the queries (B4) are not.
 
 ## Part A - Can the emulator do what the design needs?
 
@@ -378,6 +378,85 @@ You do not need to load `env.ps1` first: the scripts do it. The variables stay i
 
 Deletion protection and point-in-time recovery on the tables; an explicit choice of encryption key, a check that S3 Block Public Access stays on (new buckets do not allow public access by default, [Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)), tags and alarms; a globally unique bucket name; and no delete script that can reach production data.
 
+## Part B3 - Generate and load fake data
+
+The seed plays the role of the SDK and of the ingestion service we do not have yet: it invents events, adds them up into rows and loads the result.
+
+| File | What it does |
+|------|--------------|
+| [scripts/step02-seed-lib.mjs](../../scripts/step02-seed-lib.mjs) | the rules of B1.3 to B1.8 as pure functions: fake events, buckets, local dates, render matching, rows |
+| [scripts/step02-seed.test.mjs](../../scripts/step02-seed.test.mjs) | checks of those rules |
+| [scripts/step02-seed-generate.mjs](../../scripts/step02-seed-generate.mjs) | writes the data to `seed-output/` (ignored by git); never calls AWS |
+| [scripts/step02-seed-load.ps1](../../scripts/step02-seed-load.ps1) | loads `seed-output/` into the emulator and reads it back |
+| [scripts/step02-seed-compare.mjs](../../scripts/step02-seed-compare.mjs) | compares what was read back with the files: every attribute of a row, the MD5 of an object |
+| [scripts/step02-seed-batch.ps1](../../scripts/step02-seed-batch.ps1), [its test](../../scripts/step02-seed-batch.test.ps1) | one `BatchWriteItem` call with its retries |
+
+### Run
+
+With the emulator running and the resources of B2 created, from the repo root:
+
+1. Run the checks. Neither command needs the emulator.
+
+   ```powershell
+   node --test scripts/step02-seed.test.mjs
+   ```
+
+   ```powershell
+   .\scripts\step02-seed-batch.test.ps1
+   ```
+
+   Expected: `pass 14` and `fail 0`; then two `PASS` lines.
+
+2. Generate.
+
+   ```powershell
+   node scripts/step02-seed-generate.mjs
+   ```
+
+   Expected: the parameters, the UTC window and the counts, about 1,700 events, 2,600 metric rows and 200 raw objects. The exact numbers depend on the base date, which is today (UTC) by default. Parameters: `--seed`, `--base-date` (the data ends at 00:00 UTC of that day), `--days`, `--sites` (up to 3), `--bidders` (up to 5) and `--auctions` (per site and day).
+
+3. Load.
+
+   ```powershell
+   .\scripts\step02-seed-load.ps1
+   ```
+
+   Expected: about 320 requests (110 to DynamoDB, 210 to S3), a few minutes, then three lines with `0 missing, 0 different, 0 extra` and a final `OK:` line.
+
+4. Run step 3 again. Expected: the same three lines. The data did not double.
+
+`seed-output/manifest.json` holds the parameters, the site ids, the fake API keys and `fullLocalDays`: the days that B4 can ask for. The window is cut in UTC, so the first and last local day of each site are incomplete.
+
+If it fails with `extra` rows or objects, the tables hold data of another seed or base date (for example, you generated again the next day). Totals would be wrong, so run the delete and create scripts, then load again. Rows of the same seed that expired after an earlier load are accepted: TTL has not deleted them yet.
+
+### What to look at in the data
+
+- **Three sites**: `Europe/Madrid` (daylight saving time), `Asia/Kolkata` (+05:30) and `America/New_York` with renders switched off. The rows of the last one have no `renders` attribute at all: "no data", not 0.
+- **Late renders**: in the first two sites, one ad wins one second before the end of an hour and renders in the next one; another does the same around local midnight. `wins` and `renderedWins` land in different rows, so in a single row `renderedWins` can be greater than `wins`. That is correct, and a chart must not treat it as an error.
+- **Renders with no win**: some renders name a bidder but their `bidWon` never arrived. They count in `renders`, not in `renderedWins`. Renders with no bidder (direct ad server wins and empty slots) are only in the raw events.
+- **Fixed bids** at the limits of the price ranges, in the first bidder of each site. They are fake outliers: they distort its average CPM, and the distribution shows why.
+- **Raw lines** also carry `clientId` and `samplingRate`. In a request they travel once per batch; without them in the file, the rows could not be rebuilt from S3 alone.
+
+### Why it is built like this
+
+- **Generate first, load later.** The files can be inspected, loaded again or compared. No clock and no real randomness are used after the parameters, so a problem can be reproduced.
+- **Loading twice is safe, counting twice is not.** `BatchWriteItem` puts whole items: the second load writes the same values over the first. `UpdateItem ADD` would double them. We tested the check itself: after adding 1 to one counter by hand, the comparison reported `1 different`, and loading again repaired the row. This is the idea behind "rebuild the row from raw events and write it whole" in B1.7.
+- **Compare values, not counts.** After a double `ADD` the number of rows is the same. A count would say that everything is fine.
+- **`Scan` is only for this check.** It reads, and on real AWS charges, the whole table; with `--consistent-read`, which we need to see the last writes, it costs twice an eventually consistent read ([read operations](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html)). That is fine with 2,700 rows on an emulator. In production you would check a sample, or export the table, and the application would never `Scan` to answer a screen: every pattern of B1.6 is a `GetItem` or a `Query`, except raw events, which are listed by S3 prefix.
+- **Partial failure.** `BatchWriteItem` is not atomic: each put is, the batch is not. It can succeed and still return `UnprocessedItems`. The loader sends only those again, waits longer each time (exponential backoff) with a random part (jitter, so that several workers do not retry at the same moment), and stops with an error at the limit. The emulator did not return unprocessed items, so this logic is verified only with the fake responses of its test.
+- **Workers.** On the lab machine each AWS CLI call takes over 3 seconds, almost all of it starting the program. One call at a time took 7 minutes; 6 workers (`-Workers`) took a bit over 3 on a CPU with 6 cores. The time goes into starting processes, so we expect little from more workers than cores (not measured). An SDK keeps one process and its connections open: that is one reason to use it from step 3.
+- **Request limit.** Requests = site items / 25 + metric rows / 25, each rounded up, plus one `PutObject` per raw file. The loader prints the number and stops above `-MaxCalls` (500) before writing anything. Retries, the listing and the final scans are not counted. On real AWS this habit avoids a costly mistake.
+- **Expired rows are skipped.** Loading an hourly row whose `expiresAt` is in the past would pay to write something that TTL deletes. With an old base date only daily rows are left, and the loader warns.
+- **Only `seed-output/raw` is uploaded**, never the folder above it: the manifest holds API keys. They are fake here, but uploading a whole folder is a common way to leak real ones.
+
+### Production view
+
+- **Cost.** One write unit covers an item of up to 1 KB, rounded up per item ([capacity units](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html)). A batch saves network trips, not units: 25 small items are 25 units. All items here are under 1 KB, so a full load is about 2,700 units.
+- **Scaling.** An on-demand table takes up to double its previous peak at once, and can throttle if you go beyond that within 30 minutes ([on-demand capacity](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/on-demand-capacity-mode.html)). A big load must speed up gradually.
+- **Hot partitions.** Loading one tenant after another sends all the traffic to a few partition keys. AWS recommends spreading the upload over many keys ([distributing write activity](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-data-upload.html)). In a pool table this also protects the other tenants.
+- **Millions of rows into a new table.** [Import from S3](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.HowItWorks.html) does not consume write capacity.
+- The emulator shows none of this: use it for behaviour, not to measure throttling or cost.
+
 ## Next
 
-B3: the fake data generator and loader (requirements in B1.8).
+B4: run the access patterns of B1.6 on this data and verify the results.

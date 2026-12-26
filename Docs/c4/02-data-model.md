@@ -23,8 +23,8 @@ C4Container
   }
 
   Rel(dev, scripts, "Runs")
-  Rel(scripts, sites, "GetItem, Query, PutItem", "HTTPS 9297")
-  Rel(scripts, metrics, "UpdateItem ADD, Query, BatchWriteItem", "HTTPS 9297")
+  Rel(scripts, sites, "GetItem, Query, PutItem, BatchWriteItem, Scan (seed check)", "HTTPS 9297")
+  Rel(scripts, metrics, "UpdateItem ADD, Query, BatchWriteItem, Scan (seed check)", "HTTPS 9297")
   Rel(scripts, raw, "PutObject, ListObjectsV2", "HTTPS 9297")
 ```
 
