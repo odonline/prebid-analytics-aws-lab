@@ -10,6 +10,8 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
 - Do not add scope without asking. Verify facts, do not assume.
 - The real prebid-analytics project is read-only reference.
   Never copy its data or .env files.
+  Exception, decided by me on 2026-12-26: the event contract of its SDK (field
+  names and special values such as geo `rm`) may appear in this public repo.
 - Documentation rule: every step, command, code or config we do together
   must be written as a replayable lesson in Docs/Learn/NN-topic.md (English,
   numbered per plan step, with the why of each part and a description of the
@@ -101,6 +103,9 @@ anomalies, bidder throttling, bid floors, AI analysis.
 - CPM distribution per bidder added to v1 (dimension `bidderCpm`, per ad unit,
   one attribute per price range).
 - B3 written and run on the emulator: scripts/step02-seed-*.mjs and .ps1, output
-  in seed-output/ (git-ignored). Pending: lab-verifier and
-  migration-parity-reviewer on B3, run from the other session.
+  in seed-output/ (git-ignored). First parity review fixed: placeholder values
+  cleaned once in `normalizeEvent`, S3 keeps the original event. Pending: second
+  run of lab-verifier and migration-parity-reviewer, from the other session.
+- Two sizes, decided by me: `size` is the size of the bid, `renderSize` the one the
+  ad server reports, and mismatch counters measure the difference (B1.4, ADR 0002).
 - Next: B4 (access patterns), not approved yet.
