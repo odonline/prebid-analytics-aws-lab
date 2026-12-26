@@ -19,6 +19,13 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
 - Config and setup live in files in the repo (scripts, env files without
   secrets, Dockerfiles), never only in chat. Lessons link to those files.
 - Save durable decisions to engram memory at the end of each step.
+- Reference project: the base project this lab migrates to AWS is read-only
+  and its path lives in CLAUDE.local.md (git-ignored; never put its path or
+  content in versioned files). For any doubt about it, read its docs first;
+  ask me only when no documentation exists.
+- Learning path: we are building a learning path while building the lab.
+  Explain AWS concepts in the lessons (what, why, production implications:
+  scaling, cost, failure), not only the commands.
 - Review gate: when a step is complete (lesson, ADR and C4 written), run
   the `lesson-reviewer` agent (.claude/agents/lesson-reviewer.md) on it.
   Fix every FAIL it reports, then commit. Do not start the next step until
@@ -43,4 +50,14 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
   emulator/run.ps1 and emulator/env.ps1; lesson in Docs/Learn/01-*.md.
   `aws sts get-caller-identity` verified: account 000000000000.
 - ADR 0001 and C4 for step 1 done (Docs/adr, Docs/c4).
-- Next: step 2 (S3 and DynamoDB, per-tenant data model).
+- Step 2 in progress. Scope decided: replicate the base project's functionality
+  on AWS (same dimensions, raw events, tenancy) as a migration exercise; goal
+  includes learning scaling and production infrastructure. Mapping approved:
+  DynamoDB `Metrics` (hourly and daily counters per site and dimension, TTL on
+  hot rows), DynamoDB `Sites`, S3 `raw/{siteId}/{yyyy}/{MM}/{dd}/{hh}/`;
+  users and UserSite wait for RDS (step 6).
+- Part A of lesson 02 done: emulator capability check with the `aws-emulator`
+  skill (installed for Claude Code) plus the hand-check script
+  scripts/step02-capability-check.ps1 (written, not yet run). Emulator image
+  is 1.0.1388, the latest release was v1.0.1393.
+- Next: run the hand check, then part B (data model, seed data).
