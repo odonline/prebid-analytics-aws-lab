@@ -61,6 +61,26 @@ export function cpmBucket(cpm) {
 const bareDomain = (d) => d.toLowerCase().replace(/^www\./, '');
 export const isAccepted = (event, site) => bareDomain(event.domain) === bareDomain(site.domain);
 
+// ---- Clean values (B1.4) ----
+
+const NOT_PREBID = ['google', 'none']; // an ad server ad and an empty slot
+const isRender = (e) => e.eventType === 'renderAd' || e.eventType === 'bidViewable';
+
+// Runs once per event, before counting. Browsers send texts that mean "nothing", and the ad server
+// sends the size as [width, height]. S3 keeps the event as it came. Running it twice changes nothing.
+export function normalizeEvent(e) {
+  const clean = {
+    ...e,
+    geo: !e.geo || e.geo === 'rm' ? 'unknown' : e.geo,
+    deviceType: e.deviceType || 'unknown',
+    adId: !e.adId || e.adId === 'unknown' ? undefined : e.adId,
+    size: (Array.isArray(e.size) ? e.size.join('x') : e.size) || undefined,
+    filledByPrebid: !(isRender(e) && NOT_PREBID.includes(e.bidder)),
+  };
+  if (e.eventType !== 'auctionInit' && e.eventType !== 'auctionEnd') clean.bidder = e.bidder || 'unknown';
+  return clean;
+}
+
 // ---- Fake sites and events ----
 
 const SITE_TEMPLATES = [
@@ -113,12 +133,13 @@ export function makeBatches({ seed, site, start, end, bidders, auctions }) {
     const day = Math.floor(a / auctions);
     const t0 = lateEdge ? lateEdge - 2500 : start + day * DAY + Math.floor(rnd() * (DAY - 2 * MINUTE));
     const auctionId = uuidFrom(`${id}|auction|${a}`);
-    const geo = rnd() < 0.05 || a === 0 ? undefined : pick(site.geos);
+    const geo = rnd() < 0.05 || a === 0 ? 'rm' : pick(site.geos); // 'rm': country not found
     const deviceType = rnd() < 0.05 || a === 1 ? undefined : pick(DEVICES);
     const events = [];
     const add = (eventType, timestamp, adUnitCode, extra = {}) => events.push({
       eventType, timestamp, auctionId, adUnitCode, domain: site.domain, geo, deviceType,
-      prebidVersion: '9.0.0', analyticsVersion: '1.0.0', ...extra,
+      pageUrl: `https://${site.domain}/`, userAgent: 'Mozilla/5.0 (fake)',
+      prebidVersion: '9.0.0', analyticsVersion: '1.0.0', schemaVersion: '1.0.0', ...extra,
     });
 
     AD_UNITS.forEach((unit, u) => {
@@ -131,17 +152,14 @@ export function makeBatches({ seed, site, start, end, bidders, auctions }) {
         if (roll < 0.65) {
           const cpm = fixedCpm ?? Number((b.min + (b.max - b.min) * rnd() ** 2).toFixed(2));
           const timeToRespond = lateEdge ? 200 + bi : 80 + Math.floor(rnd() * 900);
-          const bid = {
-            bidder: b.code, cpm, currency: 'USD', size: pick(unit.sizes), mediaType: pick(unit.mediaTypes),
-            adId: uuidFrom(`${auctionId}|${unit.code}|${b.code}`).slice(0, 13),
-          };
+          const bid = { bidder: b.code, cpm, currency: 'USD', size: pick(unit.sizes), mediaType: pick(unit.mediaTypes) };
           add('bidResponse', t0 + 5 + timeToRespond, unit.code, { ...bid, timeToRespond });
-          bids.push(bid);
+          bids.push({ ...bid, adId: uuidFrom(`${auctionId}|${unit.code}|${b.code}`).slice(0, 13) });
         } else if (roll < 0.88) add('noBid', t0 + 300, unit.code, { bidder: b.code });
         else if (roll < 0.96) add('timeout', t0 + 1000, unit.code, { bidder: b.code, timeout: 1000 });
-        else add('bidderError', t0 + 250, unit.code, { bidder: b.code, errorCode: 'HTTP_500' });
+        else add('bidderError', t0 + 250, unit.code, { bidder: b.code, errorCode: 'HTTP_500', statusMessage: 'Internal Server Error' });
       });
-      add('auctionEnd', t0 + 1010, unit.code);
+      if (bids.length > 0) add('auctionEnd', t0 + 1010, unit.code); // only ad units that got bids
 
       const best = bids.sort((x, y) => y.cpm - x.cpm)[0];
       const wins = best && (lateEdge || rnd() < 0.8);
@@ -150,17 +168,26 @@ export function makeBatches({ seed, site, start, end, bidders, auctions }) {
       if (!site.settings.trackRenders) return;
       const renderedAt = lateEdge ? lateEdge + 500 : wonAt + 200 + Math.floor(rnd() * 3000);
       const fate = lateEdge ? 0 : rnd();
+      const addRender = (winner, bidder, size, adId) => add('renderAd', renderedAt, unit.code, {
+        bidder, winner, adId, size: size && size.split('x').map(Number),
+      });
       if (wins && fate < 0.85) {
-        // Some renders have no adId and are matched by auction, bidder and ad unit.
-        const adId = rnd() < 0.2 ? undefined : best.adId;
-        add('renderAd', renderedAt, unit.code, { bidder: best.bidder, size: best.size, adId });
+        // Some renders have no real adId and are matched by auction, bidder and ad unit.
+        const adId = rnd() < 0.2 ? 'unknown' : best.adId;
+        // Sometimes the ad server reports another size of the slot than the one that was bid.
+        const other = unit.sizes.find((x) => x !== best.size);
+        addRender('prebid', best.bidder, other && rnd() < 0.25 ? other : best.size, adId);
         if (site.settings.trackViewable && rnd() < 0.7) add('bidViewable', renderedAt + 1000, unit.code, { bidder: best.bidder, adId });
+      } else if (wins && fate < 0.95) {
+        // The ad server showed its own ad after the win, and the event still carries the adId of the win.
+        addRender('google', 'google', unit.sizes[0], best.adId);
       } else if (!wins && best && fate < 0.3) {
-        // The browser never sent the bidWon: counted in renders, not in renderedWins.
-        add('renderAd', renderedAt, unit.code, { bidder: best.bidder, size: best.size, adId: best.adId });
+        // The bidWon never arrived: counted in renders, not in renderedWins.
+        addRender('prebid', best.bidder, best.size, best.adId);
       } else if (!wins) {
-        // No Prebid bidder: a direct ad server win or an empty slot. Stored raw, never counted.
-        add('renderAd', renderedAt, unit.code, fate < 0.6 ? { size: unit.sizes[0] } : {});
+        // A direct ad server win or an empty slot. Stored raw, never counted.
+        if (fate < 0.6) addRender('google', 'google', unit.sizes[0], 'unknown');
+        else addRender('none', 'none', null, 'unknown');
       }
     });
 
@@ -176,22 +203,24 @@ export function makeBatches({ seed, site, start, end, bidders, auctions }) {
 
 const BID_COUNTERS = ['responses', 'cpmSum', 'responseTimeSum', 'wins', 'revenue'];
 const RENDER_COUNTERS = ['renders', 'renderedWins', 'renderedRevenue'];
+const MISMATCH_COUNTERS = ['sizeMismatches', 'sizeMismatchRevenue'];
 const ALL = ['auctions', 'requests', 'nobids', 'timeouts', 'errors', ...BID_COUNTERS, ...RENDER_COUNTERS, 'viewables'];
 const NO_AUCTIONS = ALL.filter((c) => c !== 'auctions');
 const COUNTERS_BY_DIMENSION = {
-  global: [...ALL, 'samplingRateSum', 'samplingRateCount'],
+  global: [...ALL, ...MISMATCH_COUNTERS, 'samplingRateSum', 'samplingRateCount'],
   adunit: ALL, domain: ALL,
   bidder: NO_AUCTIONS, bidderGeo: NO_AUCTIONS, bidderAdUnit: NO_AUCTIONS, bidderDevice: NO_AUCTIONS,
-  size: [...BID_COUNTERS, ...RENDER_COUNTERS],
+  size: [...BID_COUNTERS, 'renderedWins', 'renderedRevenue', ...MISMATCH_COUNTERS], // size of the bid
+  renderSize: [...RENDER_COUNTERS, ...MISMATCH_COUNTERS],                           // size the ad server reports
   mediaType: [...BID_COUNTERS, 'renderedWins', 'renderedRevenue'],
 };
 
 export function countersOf(dimension, settings) {
   return COUNTERS_BY_DIMENSION[dimension].filter((c) =>
-    (settings.trackRenders || !RENDER_COUNTERS.includes(c)) && (settings.trackViewable || c !== 'viewables'));
+    (settings.trackRenders || ![...RENDER_COUNTERS, ...MISMATCH_COUNTERS].includes(c)) && (settings.trackViewable || c !== 'viewables'));
 }
 
-// What one event adds. Renders and viewables without a bidder were not filled by Prebid.
+// What one event adds. From here on, events are the clean ones of normalizeEvent.
 function countersOfEvent(e) {
   switch (e.eventType) {
     case 'auctionInit': return { auctions: 1 };
@@ -201,15 +230,15 @@ function countersOfEvent(e) {
     case 'bidderError': return { errors: 1 };
     case 'bidResponse': return { responses: 1, cpmSum: toCents(e.cpm), responseTimeSum: Math.min(e.timeToRespond, MAX_RESPONSE_MS) };
     case 'bidWon': return { wins: 1, revenue: toCents(e.cpm) };
-    case 'renderAd': return e.bidder ? { renders: 1 } : {};
-    case 'bidViewable': return e.bidder ? { viewables: 1 } : {};
+    case 'renderAd': return e.filledByPrebid ? { renders: 1 } : {};
+    case 'bidViewable': return e.filledByPrebid ? { viewables: 1 } : {};
     default: return {};
   }
 }
 
 // Dimension rows an event belongs to: [dimension, bidder part of the pk or null, value].
 function targetsOf(e, settings) {
-  const bidder = e.bidder ?? 'unknown', geo = e.geo ?? 'unknown', device = e.deviceType ?? 'unknown';
+  const { bidder, geo, deviceType: device } = e;
   const targets = [['global', null, 'all'], ['domain', null, bareDomain(e.domain)]];
   if (settings.trackAdUnits) targets.push(['adunit', null, e.adUnitCode]);
   if (e.eventType !== 'auctionInit' && e.eventType !== 'auctionEnd') {
@@ -217,7 +246,8 @@ function targetsOf(e, settings) {
     if (settings.trackAdUnits) targets.push(['bidderAdUnit', bidder, e.adUnitCode]);
     if (settings.trackGeo) targets.push(['bidderGeo', bidder, geo]);
   }
-  if (e.size) targets.push(['size', null, e.size]);
+  if (e.eventType === 'renderAd') targets.push(['renderSize', null, e.size ?? 'unknown']);
+  else if (e.size) targets.push(['size', null, e.size]);
   if (e.mediaType) targets.push(['mediaType', null, e.mediaType]);
   return targets;
 }
@@ -225,6 +255,7 @@ function targetsOf(e, settings) {
 const matchKey = (e) => `${e.auctionId}|${e.bidder}|${e.adUnitCode}`;
 
 // Finds the win of each render: by adId, or by auction, bidder and ad unit. Both within 60 s.
+// Takes clean events: with adId 'unknown' as a real value, unrelated ads would share an id.
 export function matchRenders(events) {
   const byAdId = new Map(), byKey = new Map(), matches = [];
   for (const e of events) {
@@ -233,7 +264,7 @@ export function matchRenders(events) {
     byKey.set(matchKey(e), e);
   }
   for (const e of events) {
-    if (e.eventType !== 'renderAd' || !e.bidder) continue;
+    if (e.eventType !== 'renderAd' || !e.filledByPrebid) continue;
     const win = e.adId ? byAdId.get(e.adId) : byKey.get(matchKey(e));
     if (win && e.timestamp >= win.timestamp && e.timestamp - win.timestamp <= MATCH_WINDOW_MS) matches.push({ render: e, win });
   }
@@ -265,7 +296,7 @@ export function aggregate(site, allEvents) {
     }
   }
 
-  const events = allEvents.filter((e) => isAccepted(e, site));
+  const events = allEvents.filter((e) => isAccepted(e, site)).map(normalizeEvent);
   for (const e of events) {
     addTo(e.timestamp, ['global', null, 'all'], { samplingRateSum: Math.round(settings.samplingRate * 10000), samplingRateCount: 1 });
     const values = countersOfEvent(e);
@@ -275,29 +306,33 @@ export function aggregate(site, allEvents) {
       if (stored.some((c) => countersOf(target[0], settings).includes(c))) addTo(e.timestamp, target, values);
     }
     if (e.eventType === 'bidResponse') {
-      addTo(e.timestamp, ['bidderCpm', e.bidder ?? 'unknown', settings.trackAdUnits ? e.adUnitCode : 'all'], { responses: 1, [cpmBucket(e.cpm)]: 1 });
+      addTo(e.timestamp, ['bidderCpm', e.bidder, settings.trackAdUnits ? e.adUnitCode : 'all'], { responses: 1, [cpmBucket(e.cpm)]: 1 });
     }
   }
-  if (settings.trackRenders) {
-    for (const { render, win } of matchRenders(events)) {
-      // Time of the render, dimension values of the win.
-      for (const target of targetsOf(win, settings)) {
-        addTo(render.timestamp, target, { renderedWins: 1, renderedRevenue: toCents(win.cpm) });
-      }
-    }
+  for (const { render, win } of settings.trackRenders ? matchRenders(events) : []) {
+    // Time of the render, dimension values of the win, plus the size of the render in its own dimension.
+    const targets = [...targetsOf(win, settings), ['renderSize', null, render.size ?? 'unknown']];
+    const revenue = toCents(win.cpm);
+    const values = { renderedWins: 1, renderedRevenue: revenue };
+    if (render.size && win.size && render.size !== win.size) Object.assign(values, { sizeMismatches: 1, sizeMismatchRevenue: revenue });
+    for (const target of targets) addTo(render.timestamp, target, values);
   }
   return [...rows.values()].sort((x, y) => (x.pk + x.sk < y.pk + y.sk ? -1 : 1));
 }
 
-// Every dimension value seen, with the time of its first event.
-export function dimensionValues(events, settings) {
+// Every dimension value that has rows, with the time of its first event. The bidder and size of a render
+// that Prebid did not fill have none.
+export function dimensionValues(allEvents, settings) {
   const seen = new Map();
+  const events = allEvents.map(normalizeEvent);
   for (const e of events) {
-    const values = [['domain', bareDomain(e.domain)], ['device', e.deviceType ?? 'unknown']];
-    if (e.bidder) values.push(['bidder', e.bidder]);
+    const values = [['domain', bareDomain(e.domain)], ['device', e.deviceType]];
+    if (e.bidder && e.filledByPrebid) values.push(['bidder', e.bidder]);
     if (settings.trackAdUnits) values.push(['adunit', e.adUnitCode]);
-    if (settings.trackGeo) values.push(['geo', e.geo ?? 'unknown']);
-    if (e.size) values.push(['size', e.size]);
+    if (settings.trackGeo) values.push(['geo', e.geo]);
+    if (e.eventType === 'renderAd') {
+      if (e.filledByPrebid && settings.trackRenders) values.push(['renderSize', e.size ?? 'unknown']);
+    } else if (e.size && e.eventType !== 'bidViewable') values.push(['size', e.size]);
     if (e.mediaType) values.push(['mediaType', e.mediaType]);
     for (const [type, value] of values) {
       const key = `${type}#${value}`;

@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  LIMIT_CPMS, aggregate, cpmBucket, isAccepted, localDate, localMidnights, makeBatches, makeSites, matchRenders, toCents, utcHour,
+  LIMIT_CPMS, aggregate, cpmBucket, dimensionValues, isAccepted, localDate, localMidnights, makeBatches, makeSites, matchRenders,
+  normalizeEvent, rawObjects, toCents, utcHour,
 } from './step02-seed-lib.mjs';
 
 const DAY = 86400000;
@@ -10,6 +11,7 @@ const end = Date.parse('2026-01-31T00:00:00Z'), start = end - 3 * DAY;
 const sites = makeSites({ seed: 'test', sites: 3 });
 const batchesOf = (site) => makeBatches({ seed: 'test', site, start, end, bidders: 3, auctions: 10 });
 const eventsOf = (site) => batchesOf(site).flatMap((b) => b.events);
+const matchesOf = (events) => matchRenders(events.map(normalizeEvent));
 const [madrid, delhi, newYork] = sites;
 const rowsOf = (rows, dimension, prefix) => rows.filter((r) => r.pk.split('#')[2] === dimension && r.sk.startsWith(prefix));
 const sum = (rows, counter) => rows.reduce((n, r) => n + (r.counters[counter] ?? 0), 0);
@@ -52,7 +54,21 @@ test('events look like SDK events', () => {
     }
     const cpms = events.filter((e) => e.eventType === 'bidResponse').map((e) => e.cpm);
     for (const limit of LIMIT_CPMS) assert.ok(cpms.includes(limit));
-    assert.ok(events.some((e) => e.geo === undefined) && events.some((e) => e.deviceType === undefined));
+    assert.ok(events.some((e) => e.geo === 'rm') && events.some((e) => e.deviceType === undefined));
+    assert.ok(events.every((e) => e.geo)); // this fake SDK always sends one
+    assert.ok(events.every((e) => e.eventType !== 'bidResponse' || !('adId' in e)));
+    const renders = events.filter((e) => e.eventType === 'renderAd');
+    assert.equal(renders.length > 0, site.settings.trackRenders);
+    for (const e of renders) {
+      assert.equal(e.winner, ['google', 'none'].includes(e.bidder) ? e.bidder : 'prebid');
+      assert.ok(e.bidder === 'none' ? e.size === null : e.size.length === 2);
+    }
+    if (site.settings.trackRenders) {
+      for (const winner of ['prebid', 'google', 'none']) assert.ok(renders.some((e) => e.winner === winner), winner);
+      assert.ok(renders.some((e) => e.winner === 'prebid' && e.adId === 'unknown'));
+      const wonIds = new Set(events.filter((e) => e.eventType === 'bidWon').map((e) => e.adId));
+      assert.ok(renders.some((e) => e.winner === 'google' && wonIds.has(e.adId))); // a win the ad server did not show
+    }
   }
   assert.ok(isAccepted({ domain: 'www.madrid-news.example' }, madrid));
   assert.ok(!isAccepted({ domain: 'copycat.example' }, madrid));
@@ -60,7 +76,7 @@ test('events look like SDK events', () => {
 
 test('some renders fall in the hour and in the local day after their win', () => {
   for (const site of [madrid, delhi]) {
-    const matches = matchRenders(eventsOf(site));
+    const matches = matchesOf(eventsOf(site));
     assert.ok(matches.some(({ render, win }) => utcHour(render.timestamp) !== utcHour(win.timestamp)));
     assert.ok(matches.some(({ render, win }) => localDate(render.timestamp, site.timeZone) !== localDate(win.timestamp, site.timeZone)));
   }
@@ -69,11 +85,77 @@ test('some renders fall in the hour and in the local day after their win', () =>
 test('a render matches by adId or by auction, bidder and ad unit, up to 60 seconds', () => {
   const win = { eventType: 'bidWon', timestamp: 0, auctionId: 'a', bidder: 'b', adUnitCode: 'u', adId: 'x' };
   const render = (extra) => ({ ...win, eventType: 'renderAd', ...extra });
-  const count = (extra) => matchRenders([win, render(extra)]).length;
+  const count = (extra) => matchesOf([win, render(extra)]).length;
   assert.equal(count({ timestamp: 60000 }), 1);
   assert.equal(count({ timestamp: 60000, adId: undefined }), 1);
   assert.equal(count({ timestamp: 60001 }), 0);
   assert.equal(count({ timestamp: 1, adId: undefined, bidder: 'other' }), 0);
+  assert.equal(count({ timestamp: 1, bidder: 'google' }), 0); // same adId, but the ad server showed its own ad
+  assert.equal(count({ timestamp: 1, bidder: 'none' }), 0);
+});
+
+test('adId "unknown" is not an id: a render never matches the win of another auction', () => {
+  const event = (eventType, timestamp, auctionId, cpm) => ({ eventType, timestamp, auctionId, bidder: 'b', adUnitCode: 'u', adId: 'unknown', cpm });
+  const events = [event('bidWon', 0, 'a1', 1), event('bidWon', 10, 'a2', 2), event('renderAd', 20, 'a1'), event('renderAd', 30, 'a2'), event('renderAd', 40, 'a3')];
+  assert.deepEqual(matchesOf(events).map(({ render, win }) => [render.auctionId, win.auctionId, win.cpm]), [['a1', 'a1', 1], ['a2', 'a2', 2]]);
+});
+
+test('clean values: placeholders, sizes, and a second pass changes nothing', () => {
+  const clean = (extra) => normalizeEvent({ eventType: 'renderAd', bidder: 'b', ...extra });
+  assert.deepEqual(['rm', undefined, '', 'ES'].map((geo) => clean({ geo }).geo), ['unknown', 'unknown', 'unknown', 'ES']);
+  assert.deepEqual(['unknown', undefined, 'x'].map((adId) => clean({ adId }).adId), [undefined, undefined, 'x']);
+  assert.deepEqual([[300, 250], '300x250', null].map((size) => clean({ size }).size), ['300x250', '300x250', undefined]);
+  assert.deepEqual(['google', 'none', 'b', undefined].map((bidder) => clean({ bidder }).filledByPrebid), [false, false, true, true]);
+  assert.equal(clean({ bidder: undefined }).bidder, 'unknown');
+  assert.equal(normalizeEvent({ eventType: 'auctionInit' }).bidder, undefined);
+  for (const e of eventsOf(madrid)) assert.deepEqual(normalizeEvent(normalizeEvent(e)), normalizeEvent(e));
+});
+
+test('google and none add to no render counter and create no bidder or size', () => {
+  const event = (eventType, bidder) => ({ eventType, timestamp: start, auctionId: 'a', bidder, adUnitCode: 'u', domain: madrid.domain, size: [970, 250] });
+  const events = ['google', 'none'].flatMap((b) => [event('renderAd', b), event('bidViewable', b)]);
+  const rows = aggregate(madrid, events);
+  assert.ok(rows.length > 0 && rows.every((r) => r.pk.endsWith('#global'))); // only the sampling counters
+  assert.equal(sum(rows, 'renders') + sum(rows, 'viewables'), 0);
+  assert.equal(sum(rows, 'samplingRateCount'), 8); // 4 events, hourly and daily
+  assert.ok(dimensionValues(events, madrid.settings).every(({ key }) => !/^(bidder|size|renderSize)#/.test(key)));
+});
+
+test('size is the size of the bid, renderSize the one the ad server reports, and a difference is counted', () => {
+  const base = { auctionId: 'a', bidder: 'b', adUnitCode: 'u', domain: madrid.domain };
+  const win = { ...base, eventType: 'bidWon', timestamp: start, cpm: 2, size: '728x90', mediaType: 'banner', adId: 'x' };
+  const render = { ...base, eventType: 'renderAd', timestamp: start + 1000, size: [970, 250], adId: 'x' };
+  const lost = { ...render, auctionId: 'other', adId: 'y', size: [300, 250] };
+  const read = (events, dimension) => rowsOf(aggregate(madrid, events), dimension, 'H#').map(({ sk, counters: c }) =>
+    [sk.split('#')[2], c.wins, c.renders, c.renderedWins, c.renderedRevenue, c.sizeMismatches, c.sizeMismatchRevenue]);
+  assert.deepEqual(read([win, render, lost], 'size'), [['728x90', 1, undefined, 1, 200, 1, 200]]);
+  assert.deepEqual(read([win, render, lost], 'renderSize'), [['300x250', undefined, 1, 0, 0, 0, 0], ['970x250', undefined, 1, 1, 200, 1, 200]]);
+  assert.deepEqual(read([win, render, lost], 'global'), [['all', 1, 2, 1, 200, 1, 200]]);
+  assert.deepEqual(read([win, { ...render, size: [728, 90] }], 'renderSize'), [['728x90', undefined, 1, 1, 200, 0, 0]]);
+  // A render with no size counts as 'unknown', and a missing size is not a difference.
+  assert.deepEqual(read([win, { ...render, size: null }], 'renderSize'), [['unknown', undefined, 1, 1, 200, 0, 0]]);
+  const known = dimensionValues([win, render, lost], madrid.settings).map(({ key }) => key).filter((k) => /size/i.test(k));
+  assert.deepEqual(known, ['renderSize#300x250', 'renderSize#970x250', 'size#728x90']);
+  assert.ok(dimensionValues([win, render], newYork.settings).every(({ key }) => !key.startsWith('renderSize#'))); // renders switched off
+});
+
+test('raw files keep the event as it came', () => {
+  const lines = [...rawObjects(madrid, batchesOf(madrid)).values()].join('').trim().split('\n').map(JSON.parse);
+  assert.equal(lines.length, eventsOf(madrid).length);
+  assert.ok(lines.some((e) => e.geo === 'rm') && lines.some((e) => e.bidder === 'google') && lines.some((e) => e.adId === 'unknown'));
+  assert.ok(lines.every((e) => !('filledByPrebid' in e)));
+  assert.deepEqual(aggregate(madrid, lines), aggregate(madrid, eventsOf(madrid))); // the rows can be rebuilt from S3
+});
+
+test('every bidder, size, render size and media type listed for a site has rows, and the other way round', () => {
+  for (const site of sites) {
+    const events = eventsOf(site), rows = aggregate(site, events);
+    for (const type of ['bidder', 'size', 'renderSize', 'mediaType', 'adunit', 'domain']) {
+      const listed = dimensionValues(events, site.settings).map(({ key }) => key).filter((k) => k.startsWith(`${type}#`));
+      const inRows = new Set(rowsOf(rows, type, 'D#').map((r) => `${type}#${r.sk.split('#').slice(2).join('#')}`));
+      assert.deepEqual(listed, [...inRows].sort(), type);
+    }
+  }
 });
 
 test('global rows equal a direct count of the events', () => {
@@ -85,13 +167,17 @@ test('global rows equal a direct count of the events', () => {
     assert.equal(sum(rows, 'requests'), count('bidRequested'));
     assert.equal(sum(rows, 'requests'), ['responses', 'nobids', 'timeouts', 'errors'].reduce((n, c) => n + sum(rows, c), 0));
     assert.equal(sum(rows, 'revenue'), events.filter((e) => e.eventType === 'bidWon').reduce((n, e) => n + toCents(e.cpm), 0));
-    assert.equal(sum(rows, 'renders'), count('renderAd', (e) => e.bidder));
-    assert.equal(sum(rows, 'renderedWins'), matchRenders(events).length);
+    assert.equal(sum(rows, 'renders'), count('renderAd', (e) => e.winner === 'prebid'));
+    assert.equal(sum(rows, 'renderedWins'), matchesOf(events).length);
     assert.ok(sum(rows, 'renderedWins') < sum(rows, 'renders') && sum(rows, 'renderedRevenue') < sum(rows, 'revenue'));
     const responses = events.filter((e) => e.eventType === 'bidResponse');
     assert.equal(sum(rows, 'cpmSum'), responses.reduce((n, e) => n + toCents(e.cpm), 0));
     assert.equal(sum(rows, 'responseTimeSum'), responses.reduce((n, e) => n + e.timeToRespond, 0)); // none above the cap here
     assert.equal(sum(rows, 'viewables'), count('bidViewable'));
+    const different = matchesOf(events).filter(({ render, win }) => render.size !== win.size);
+    assert.ok(different.length > 0);
+    assert.equal(sum(rows, 'sizeMismatches'), different.length);
+    assert.equal(sum(rows, 'sizeMismatchRevenue'), different.reduce((n, { win }) => n + toCents(win.cpm), 0));
     assert.equal(sum(rows, 'samplingRateCount'), events.length);
     assert.equal(sum(rows, 'samplingRateSum'), events.length * 10000); // sampling rate 1
   }
@@ -101,14 +187,16 @@ test('each dimension stores exactly the counters of B1.4', () => {
   // Written out by hand on purpose: taking the list from the code would test nothing.
   const bids = ['responses', 'cpmSum', 'responseTimeSum', 'wins', 'revenue'];
   const bidder = ['requests', 'nobids', 'timeouts', 'errors', ...bids, 'renders', 'renderedWins', 'renderedRevenue', 'viewables'];
+  const mismatch = ['sizeMismatches', 'sizeMismatchRevenue'];
   const expected = {
-    global: ['auctions', ...bidder, 'samplingRateSum', 'samplingRateCount'],
+    global: ['auctions', ...bidder, ...mismatch, 'samplingRateSum', 'samplingRateCount'],
     adunit: ['auctions', ...bidder], domain: ['auctions', ...bidder],
     bidder, bidderGeo: bidder, bidderAdUnit: bidder, bidderDevice: bidder,
-    size: [...bids, 'renders', 'renderedWins', 'renderedRevenue'],
+    size: [...bids, 'renderedWins', 'renderedRevenue', ...mismatch],
+    renderSize: ['renders', 'renderedWins', 'renderedRevenue', ...mismatch],
     mediaType: [...bids, 'renderedWins', 'renderedRevenue'],
   };
-  const renders = ['renders', 'renderedWins', 'renderedRevenue', 'viewables'];
+  const renders = ['renders', 'renderedWins', 'renderedRevenue', 'viewables', ...mismatch];
   for (const site of [madrid, newYork]) {
     const rows = aggregate(site, eventsOf(site));
     for (const [dimension, counters] of Object.entries(expected)) {
@@ -128,7 +216,7 @@ test('every dimension adds up to the global row, for the counters it stores', ()
     const rows = aggregate(site, eventsOf(site));
     for (const prefix of ['H#', 'D#']) {
       const global = rowsOf(rows, 'global', prefix);
-      for (const dimension of ['bidder', 'adunit', 'size', 'domain', 'mediaType', 'bidderGeo', 'bidderAdUnit', 'bidderDevice']) {
+      for (const dimension of ['bidder', 'adunit', 'size', ...(site.settings.trackRenders ? ['renderSize'] : []), 'domain', 'mediaType', 'bidderGeo', 'bidderAdUnit', 'bidderDevice']) {
         const own = rowsOf(rows, dimension, prefix);
         assert.ok(own.length > 0);
         for (const counter of Object.keys(own[0].counters)) assert.equal(sum(own, counter), sum(global, counter), `${dimension} ${counter}`);
@@ -166,7 +254,8 @@ test('hourly rows expire 7 days after their hour, daily rows never', () => {
 
 test('switches off: the counter is absent, not 0', () => {
   for (const row of aggregate(newYork, eventsOf(newYork))) {
-    for (const c of ['renders', 'renderedWins', 'renderedRevenue', 'viewables']) assert.ok(!(c in row.counters));
+    assert.ok(!row.pk.includes('#renderSize'));
+    for (const c of ['renders', 'renderedWins', 'renderedRevenue', 'viewables', 'sizeMismatches', 'sizeMismatchRevenue']) assert.ok(!(c in row.counters));
   }
   const noAdUnits = { ...madrid, settings: { ...madrid.settings, trackAdUnits: false, trackGeo: false } };
   const rows = aggregate(noAdUnits, eventsOf(madrid));

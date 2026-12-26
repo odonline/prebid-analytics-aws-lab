@@ -174,9 +174,9 @@ All names have the prefix `prebid-lab-`. Billing mode is on-demand (`PAY_PER_REQ
 | `pk` | `sk` | Attributes |
 |------|------|------------|
 | `SITE#{siteId}` | `META` | `name`, `domain`, `status`, `apiKeyHash` (SHA-256 hex), `timeZone` (IANA name, for example `Europe/Madrid`), `settings` (map) |
-| `SITE#{siteId}` | `DIM#{type}#{value}` | `firstSeen` (epoch seconds). One item per bidder, ad unit, geo, size, device, domain or media type seen for the site |
+| `SITE#{siteId}` | `DIM#{type}#{value}` | `firstSeen` (epoch seconds). One item per bidder, ad unit, geo, size, render size, device, domain or media type seen for the site |
 
-`settings` is a map: `priceGranularity` (the Prebid price granularity of the site, used to show the CPM distribution), `samplingRate`, `liveWindowDays`, `hourlyRetentionDays`, and the switches `trackAdUnits` (`adunit` and `bidderAdUnit`; with it off, `bidderCpm` keeps one `all` row per bidder), `trackGeo` (`bidderGeo`), `trackRenders` (`renders`, `renderedWins`, `renderedRevenue`) and `trackViewable` (`viewables`). With a switch off, those counters are not stored and reports show no data, not 0.
+`settings` is a map: `priceGranularity` (the Prebid price granularity of the site, used to show the CPM distribution), `samplingRate`, `liveWindowDays`, `hourlyRetentionDays`, and the switches `trackAdUnits` (`adunit` and `bidderAdUnit`; with it off, `bidderCpm` keeps one `all` row per bidder), `trackGeo` (`bidderGeo`), `trackRenders` (`renders`, `renderedWins`, `renderedRevenue`, the two size mismatch counters and the `renderSize` rows) and `trackViewable` (`viewables`). With a switch off, those counters are not stored and reports show no data, not 0.
 
 Why a time zone name and not an offset in minutes: with daylight saving time the offset of a site changes during the year, so a fixed number gives wrong day boundaries for months.
 
@@ -184,7 +184,7 @@ Why a time zone name and not an offset in minutes: with daylight saving time the
 
 | `dimensionType` | `pk` | `sk` hourly | `sk` daily |
 |---|---|---|---|
-| `global` (value `all`), `bidder`, `adunit`, `size`, `domain`, `mediaType` | `SITE#{siteId}#{dimensionType}` | `H#{yyyy-MM-dd}T{HH}#{value}` | `D#{yyyy-MM-dd}#{value}` |
+| `global` (value `all`), `bidder`, `adunit`, `size`, `renderSize`, `domain`, `mediaType` | `SITE#{siteId}#{dimensionType}` | `H#{yyyy-MM-dd}T{HH}#{value}` | `D#{yyyy-MM-dd}#{value}` |
 | `bidderGeo`, `bidderAdUnit`, `bidderDevice` | `SITE#{siteId}#{dimensionType}#{bidder}` | `H#{yyyy-MM-dd}T{HH}#{geo, ad unit or device}` | `D#{yyyy-MM-dd}#{geo, ad unit or device}` |
 | `bidderCpm` | `SITE#{siteId}#bidderCpm#{bidder}` | `H#{yyyy-MM-dd}T{HH}#{ad unit}` | `D#{yyyy-MM-dd}#{ad unit}` |
 
@@ -212,21 +212,29 @@ A counter name is not a definition. Two systems can both have `requests` and rep
 | `renders` | `renderAd` | 1 if a Prebid bidder filled the slot; empty slots and direct ad server wins do not count |
 | `renderedWins` | `renderAd` matched to its `bidWon` | 1 |
 | `renderedRevenue` | `renderAd` matched to its `bidWon` | the `round(CPM_USD * 100)` of the matched win |
+| `sizeMismatches` | `renderAd` matched to its `bidWon` | 1 if both sizes are known and differ |
+| `sizeMismatchRevenue` | `renderAd` matched to its `bidWon` | the `renderedRevenue` of those renders |
 | `viewables` | `bidViewable` | 1, same rule as `renders` |
 
 - **Accepted event**: its domain equals the site's domain, ignoring `www.`. Only accepted events are counted and stored.
 - **Event time** is the `timestamp` of the event, set by the browser. Step 3 must define how much clock drift is accepted and use the reception time outside it.
-- **Unknown values**: a missing bidder, geo or device is stored as `unknown`, so the rows of a dimension still add up to the total.
+- **Unknown values**: a missing bidder, geo, device or render size is stored as `unknown`, so the rows of a dimension still add up to the total. A geo of `rm`, the code events carry when the country could not be found, is also stored as `unknown`. A bid with no size or media type adds to no row of that dimension.
+- **Placeholder values**: a field can hold a text that means "nothing", and code that only checks for empty values takes it for real data. Two cases besides the geo. An `adId` with the text `unknown` counts as missing; otherwise unrelated ads would share an id. A render or viewable event with bidder `google` (direct or ad server ad) or `none` (empty slot) is not a Prebid one: it does not add to `renders` or `viewables`, matches no win and creates no bidder. It is still an accepted event, so it is stored in S3 and counts for sampling. These rules run once, before counting, so that every counter sees the same clean values.
 - **`responseTimeSum`** caps each response at 3,000 ms, so that one extreme value does not distort the average. The cost: real latencies above the cap are hidden.
-- **Matching a render to its win**: by `adId`; if it is missing, by auction, bidder and ad unit. In both cases the render must come within 60 seconds of the win; a later one does not match. `renderedWins` and `renderedRevenue` use the time of the render and the dimension values of the matched win. A win with no render stays in `wins` and `revenue` only. The two events can arrive in different batches, so the ingestion of step 3 needs somewhere to keep pending wins; the seed knows both and needs nothing.
+- **Matching a render to its win**: by `adId`; if it is missing (or `unknown`), by auction, bidder and ad unit. In both cases the render must come within 60 seconds of the win; a later one does not match. `renderedWins`, `renderedRevenue` and the two size mismatch counters use the time of the render and the dimension values of the matched win; the only exception is `renderSize`, which takes the size of the render. A win with no render stays in `wins` and `revenue` only. The two events can arrive in different batches, so the ingestion of step 3 needs somewhere to keep pending wins; the seed knows both and needs nothing.
 - **Which revenue to show**: `renderedRevenue` is the figure to report, because a won bid can fail to render. `revenue` is the value of the wins; the gap between the two shows what is lost between win and render.
 - **Money unit**: `revenue`, `renderedRevenue` and `cpmSum` are sums of CPM in USD times 100, rounded per event. CPM is a price per 1,000 impressions, so earned USD = value / 100 / 1000. Ten wins at a CPM of 2.50 store 2500, which is 0.025 USD and not 25. A CPM below 0.005 rounds to 0.
 - **Which dimension stores what**: a dimension stores the counters whose events carry its value.
-  - `global`, `adunit` and `domain`: all.
-  - `bidder`, `bidderGeo`, `bidderAdUnit` and `bidderDevice`: all except `auctions`, because an auction does not belong to one bidder.
-  - `size`: only `responses`, `cpmSum`, `responseTimeSum`, `wins`, `revenue`, `renders`, `renderedWins` and `renderedRevenue`. The size is known when a bid answers, not when it is requested.
-  - `mediaType`: the same as `size` without `renders`, because the render event has no media type.
+  - `global`: all.
+  - `adunit` and `domain`: all except the two size mismatch counters.
+  - `bidder`, `bidderGeo`, `bidderAdUnit` and `bidderDevice`: the same as `adunit` without `auctions`, because an auction does not belong to one bidder.
+  - `size`, the size of the bid: `responses`, `cpmSum`, `responseTimeSum`, `wins`, `revenue`, `renderedWins`, `renderedRevenue`, `sizeMismatches` and `sizeMismatchRevenue`. The size is known when a bid answers, not when it is requested.
+  - `renderSize`, the size the ad server reports for the render: `renders`, `renderedWins`, `renderedRevenue`, `sizeMismatches` and `sizeMismatchRevenue`.
+  - `mediaType`: `responses`, `cpmSum`, `responseTimeSum`, `wins`, `revenue`, `renderedWins` and `renderedRevenue`. The render event has no media type, so `renders` is not stored.
   - `bidderCpm`: `responses` and one counter per price bucket. With `trackAdUnits` off, its value is `all`.
+- **Two sizes, not one**: a bid of 728x90 can be rendered in a slot that the ad server reports as 970x250 (slots with several sizes, or an ad server setup that overrides the size). Choosing one of the two when the render is matched to its win would lose the other, so each has its own dimension. Use `renderSize` to compare with the ad server's report, and `size` to follow a bid from response to paid render. The mismatch counters measure the difference: `renderedWins - sizeMismatches` and `renderedRevenue - sizeMismatchRevenue` leave out the renders with two different sizes. The cost is one more dimension: per flush, an hourly and a daily item for each render size, and again in a later flush if the win arrives after the render.
+
+  Three limits. The comparison with the ad server is only for Prebid line items, and the counters are observed values: divide by the effective sampling rate first. A render with no size adds to the `unknown` row of `renderSize` and is not a mismatch, so the subtraction removes known differences and does not prove that the rest match. A technical size such as `1x1` counts as a known size: a mismatch rate near 100% points to the ad server setup, not to lost value.
 - **CPM distribution (`bidderCpm`)**: an average hides the shape. A bidder that answers 0.10 and 4.00 looks the same as one that always answers 2.05, and price floors need the difference. So each `bidResponse` also adds 1 to the bucket of its CPM, in the row of its bidder and ad unit. How the bucket is computed:
   1. `cents = round(CPM_USD * 100)`, the same integer that `cpmSum` adds.
   2. The step is 1 if `cents < 300`, 5 if `cents < 800`, 10 if `cents < 2000`. The bucket is `floor(cents / step) * step`. From 2000 on, the bucket is always `2000`.
@@ -240,11 +248,11 @@ A counter name is not a definition. Two systems can both have `requests` and rep
   - Why not attributes of the `bidder` or `bidderAdUnit` rows: every "top bidders" read would carry them.
 - **Hourly and daily rows** of a dimension store the same counters, and a row is written even if `requests` is 0.
 - **Sampling**: only `global` rows store `samplingRateSum` (rate times 10,000, integer) and `samplingRateCount`, one per accepted event. Effective rate = sum / count / 10000. A single "current rate" would keep only the last value of the day. Counters hold observed values and are never scaled.
-- **Missing is not zero**: `ADD` creates an attribute the first time it is used, so new counters need no migration. A row without the attribute has no data for it, and a reader must not show 0. For this to work, every write includes 0 for all the counters that the dimension stores and the site's switches leave on (`ADD` with 0 in step 3): a bidder with requests and no timeouts must read as 0 timeouts, not as "no data". Price buckets are the exception: only those with bids are written.
+- **Missing is not zero**: `ADD` creates an attribute the first time it is used, so new counters need no migration. A row without the attribute has no data for it, and a reader must not show 0. For this to work, every write includes 0 for all the counters (the mismatch ones too) that the dimension stores and the site's switches leave on (`ADD` with 0 in step 3): a bidder with requests and no timeouts must read as 0 timeouts, not as "no data". Price buckets are the exception: only those with bids are written.
 
 Each row also has `updatedAt`, and hourly rows have `expiresAt`: a Number in epoch seconds, equal to the start of the row's hour plus the retention days (not "now" plus the retention, or reloading old data would extend its life). TTL is enabled on that attribute.
 
-Formulas (percentages from 0 to 100; a zero denominator returns 0; fill rate and bid rate are capped at 100). A metric is not available in a dimension that does not store its counters: `size` and `mediaType` have no fill rate or bid rate.
+Formulas (percentages from 0 to 100; a zero denominator returns 0; fill rate and bid rate are capped at 100). A metric is not available in a dimension that does not store its counters: `size`, `renderSize` and `mediaType` have no fill rate or bid rate; eCPM and ad server win rate need `renders`, so by size they come from `renderSize`; Prebid win rate needs `wins`, so it comes from `size`.
 
 | Metric | Formula |
 |---|---|
@@ -253,6 +261,7 @@ Formulas (percentages from 0 to 100; a zero denominator returns 0; fill rate and
 | Win rate | `wins / responses * 100` |
 | Prebid win rate (wins that were rendered) | `renderedWins / wins * 100` |
 | Ad server win rate (renders with no matched win) | `(renders - renderedWins) / renders * 100` |
+| Size mismatch rate (rendered wins shown in another size) | `sizeMismatches / renderedWins * 100` |
 | Timeout rate | `timeouts / requests * 100` |
 | Error rate | `errors / requests * 100` |
 | Viewability | `viewables / renders * 100` |
@@ -283,7 +292,7 @@ In this table `sites` and `metrics` are short for `prebid-lab-sites` and `prebid
 |---|----------|-----------|---------------|
 | AP1 | Is this `apiKey` valid for this site? | `GetItem` on `sites` | `pk=SITE#{clientId}`, `sk=META`, compare `apiKeyHash` and `status` |
 | AP2 | Add a batch of events | `UpdateItem ... ADD` on `metrics` (per dimension, hourly and daily), `PutItem` of a new `DIM#` item with `attribute_not_exists`, `PutObject` to S3 | see B1.7 |
-| AP3 | Rolling window of up to 48 h: site totals, or all bidders, ad units, sizes, domains or media types | one `Query` on `metrics` | `pk=SITE#{id}#{dimensionType}`, `sk BETWEEN H#{start} AND H#{end}` |
+| AP3 | Rolling window of up to 48 h: site totals, or all bidders, ad units, sizes, render sizes, domains or media types | one `Query` on `metrics` | `pk=SITE#{id}#{dimensionType}`, `sk BETWEEN H#{start} AND H#{end}` |
 | AP4 | Any range of whole calendar days (one or more), same dimensions | one `Query` on `metrics` | `sk BETWEEN D#{first day} AND D#{day after the last}` |
 | AP5 | Which bidders (ad units, sizes, geos...) exist? | `Query` on `sites` | `pk=SITE#{id}`, `begins_with(sk, 'DIM#bidder#')` |
 | AP6 | Geos, ad units or devices of one bidder | AP3 or AP4 | `pk=SITE#{id}#bidderGeo#{bidder}` |
@@ -303,7 +312,7 @@ Hourly rows for rolling windows up to 48 hours and daily rows for whole days is 
 
 1. **Hot partition.** All bidder rows of a site share one partition key, and every event also adds to the same `global` item. A DynamoDB partition is designed for up to 1,000 write units and 3,000 read units per second ([partition key design](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html); that page gives no separate per-item limit). Two mitigations: aggregate before writing (events go to a queue and a worker adds them up and flushes about once a minute, so an item is written about once a minute and not once per event; we build that in step 3), or write sharding: a suffix `#s0` to `#sN` in `pk`, and sum the shards on read. We keep the key simple and aggregate before writing in step 3.
 2. **Retries count twice.** `ADD` is not idempotent: if a batch is sent again after a timeout, the counters grow again, and AWS documents that atomic counters can overcount ([atomic counters](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html#WorkingWithItems.AtomicCounters)). The same event can also arrive in two different batches, so step 3 must drop repeated events too, not only repeated batches. Aggregating first does not fix it: a flush that fails halfway has the same problem. Options for step 3: a marker item per batch written in the same transaction as the counters, or rebuilding the row from raw events and writing it whole. The marker works only if every row fits in one update and the batch in one transaction (100 items); a `bidderCpm` row may not fit (point 7), so those rows need the rebuild. B4 shows the double count by sending a batch twice.
-3. **Write amplification.** One batch touches the global item plus one item per value of the other nine dimensions, in both an hourly and a daily row. More dimensions mean more writes per batch: that is the cost of tracking them. `BatchWriteItem` cannot help: it only puts or deletes, replaces whole items and cannot add to a counter ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html): up to 25 put or delete requests, 16 MB, no updates). Counters need `UpdateItem`, one call per item. The seed in B3 can use `BatchWriteItem` only because it writes already-aggregated rows.
+3. **Write amplification.** One batch touches the global item plus one item per value of the other ten dimensions, in both an hourly and a daily row. More dimensions mean more writes per batch: that is the cost of tracking them. `BatchWriteItem` cannot help: it only puts or deletes, replaces whole items and cannot add to a counter ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html): up to 25 put or delete requests, 16 MB, no updates). Counters need `UpdateItem`, one call per item. The seed in B3 can use `BatchWriteItem` only because it writes already-aggregated rows.
 4. **Hourly and daily rows.** Both are written from the events. A roll-up job that builds daily rows from hourly rows would halve the writes, but it is wrong for sites whose offset is not a whole number of hours (B1.3).
 5. **Retention.** Hourly rows expire after `max(hourlyRetentionDays, liveWindowDays)` days (7 by default, our own choice for the lab); retention never goes below the live window, and it must stay above 2 days because the rolling window reads up to 48 hours of hourly rows. After that only the daily rows remain. Daily rows have no TTL in this lab; in production their growth is a cost to review. `bidderCpm` has the biggest rows (up to 521 buckets, a few KB each), so AP9 over a month with many ad units can pass 1 MB and must read several pages.
 6. **TTL is asynchronous.** The timestamp must be a Number in epoch seconds, items with another type are ignored, and DynamoDB deletes expired items "within a few days of their expiration time" ([Time to Live](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/howitworks-ttl.html)). The page says to use filter expressions to remove expired items from `Query` and `Scan` results. So reads must not rely on TTL for correctness: AP3 filters `expiresAt` if the rolling window may reach expired rows. A filter does not lower the cost, because it is applied after the items are read ([filter expressions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html)). The emulator cannot show the deletion in hours (lesson gap 1).
@@ -319,10 +328,13 @@ Hourly rows for rolling windows up to 48 hours and daily rows for whole days is 
 - Generate files first and load them in a second step. The loader uses the AWS CLI (no SDK until step 3) behind the emulator guard of [scripts/lab-common.ps1](../../scripts/lab-common.ps1), and reads `UnprocessedItems` from each response, because the CLI ends with success even when some items were not written.
 - Generated files go to a folder ignored by git.
 - Sites, bidders, days and auctions are parameters with small defaults. Each call loads 25 rows, so the loader prints how many calls it will make and stops above a limit.
-- Events look like the ones a real SDK sends: `size` (text, `300x250`) only on `bidResponse`, `bidWon` and `renderAd`; `mediaType` only on `bidResponse` and `bidWon`; domain, geo and device type on all, except the `unknown` cases below.
+- Events look like the ones a real SDK sends: `size` only on `bidResponse` and `bidWon` (text, `300x250`) and `renderAd` (a list, `[300, 250]`, or `null` for an empty slot: the ad server library documents text, a list or `null`, [SlotRenderEndedEvent](https://developers.google.com/publisher-tag/reference#googletag.events.SlotRenderEndedEvent)); `mediaType` only on `bidResponse` and `bidWon`; domain, geo and device type on all, except the cases below. `adId` is on `bidWon`, `renderAd` and `bidViewable`, not on `bidResponse`. `auctionEnd` is sent only for ad units that got bids, `renderAd` also says who filled the slot in `winner` (`prebid`, `google` or `none`), and `bidderError` has a `statusMessage`.
+- Every event carries `pageUrl`, `userAgent` and `schemaVersion`. No counter uses them; they are there because the raw files must look like real ones. In production the first two can be personal data (a URL may contain an email or a search), which is one more reason for short retention.
 - The domain of each event is the domain of its site, so `domain` normally has one value per site.
 - One `auctionInit` per ad unit, and at most one event per type, auction, bidder and ad unit.
-- Include a render that falls in the next hour and one in the next local day after its win, and events with no geo or no device, stored as `unknown`.
+- Include renders whose size differs from the size of their win.
+- Include a render that falls in the next hour and one in the next local day after its win, and events whose geo is `rm` or with no device, counted as `unknown`.
+- Include renders with bidder `google` and `none`, one kind of them with the `adId` of a real win, and Prebid renders whose `adId` is the text `unknown` (see "Placeholder values" in B1.4).
 - `trackRenders` on in the sites that report revenue, and one site with it off to show "no data".
 - Different CPM ranges per bidder, so that the distribution has a shape to look at, plus fixed bids at the limits: 0.004, 2.99, 3.00, 3.07, 7.99, 8.00, 19.99 and 20.00. In every `bidderCpm` row the buckets must add up to `responses`, and that must equal the `responses` of the `bidderAdUnit` row with the same key values. With `trackAdUnits` off there is no such row: compare the `all` row with the `bidder` row of the same period.
 - One constant sampling rate per site.
@@ -384,7 +396,7 @@ The seed plays the role of the SDK and of the ingestion service we do not have y
 
 | File | What it does |
 |------|--------------|
-| [scripts/step02-seed-lib.mjs](../../scripts/step02-seed-lib.mjs) | the rules of B1.3 to B1.8 as pure functions: fake events, buckets, local dates, render matching, rows |
+| [scripts/step02-seed-lib.mjs](../../scripts/step02-seed-lib.mjs) | the rules of B1.3 to B1.8 as pure functions: fake events, clean values, buckets, local dates, render matching, rows |
 | [scripts/step02-seed.test.mjs](../../scripts/step02-seed.test.mjs) | checks of those rules |
 | [scripts/step02-seed-generate.mjs](../../scripts/step02-seed-generate.mjs) | writes the data to `seed-output/` (ignored by git); never calls AWS |
 | [scripts/step02-seed-load.ps1](../../scripts/step02-seed-load.ps1) | loads `seed-output/` into the emulator and reads it back |
@@ -405,7 +417,7 @@ With the emulator running and the resources of B2 created, from the repo root:
    .\scripts\step02-seed-batch.test.ps1
    ```
 
-   Expected: `pass 14` and `fail 0`; then two `PASS` lines.
+   Expected: `pass 20` and `fail 0`; then two `PASS` lines.
 
 2. Generate.
 
@@ -413,7 +425,7 @@ With the emulator running and the resources of B2 created, from the repo root:
    node scripts/step02-seed-generate.mjs
    ```
 
-   Expected: the parameters, the UTC window and the counts, about 1,700 events, 2,600 metric rows and 200 raw objects. The exact numbers depend on the base date, which is today (UTC) by default. Parameters: `--seed`, `--base-date` (the data ends at 00:00 UTC of that day), `--days`, `--sites` (up to 3), `--bidders` (up to 5) and `--auctions` (per site and day).
+   Expected: the parameters, the UTC window and the counts, about 1,700 events, 2,700 metric rows and 210 raw objects. The exact numbers depend on the base date, which is today (UTC) by default. Parameters: `--seed`, `--base-date` (the data ends at 00:00 UTC of that day), `--days`, `--sites` (up to 3), `--bidders` (up to 5) and `--auctions` (per site and day).
 
 3. Load.
 
@@ -433,13 +445,18 @@ If it fails with `extra` rows or objects, the tables hold data of another seed o
 
 - **Three sites**: `Europe/Madrid` (daylight saving time), `Asia/Kolkata` (+05:30) and `America/New_York` with renders switched off. The rows of the last one have no `renders` attribute at all: "no data", not 0.
 - **Late renders**: in the first two sites, one ad wins one second before the end of an hour and renders in the next one; another does the same around local midnight. `wins` and `renderedWins` land in different rows, so in a single row `renderedWins` can be greater than `wins`. That is correct, and a chart must not treat it as an error.
-- **Renders with no win**: some renders name a bidder but their `bidWon` never arrived. They count in `renders`, not in `renderedWins`. Renders with no bidder (direct ad server wins and empty slots) are only in the raw events.
+- **Renders with no win**: some renders name a bidder but their `bidWon` never arrived. They count in `renders`, not in `renderedWins`.
+- **Renders that are not Prebid's**: bidder `google` (direct or ad server ad) or `none` (empty slot). They are in the raw events and in the sampling counters, and nowhere else. Some `google` renders carry the `adId` of a real win: the bidder won in Prebid, but the ad server showed its own ad. Matching by `adId` alone would report revenue that nobody earned.
+- **Placeholders in the raw files**: `rm` as geo, `unknown` as `adId`, and a list as the size of a render. The rows show `unknown`, no match by `adId`, and `300x250`.
+- **Two sizes**: in the first two sites, some 728x90 bids are rendered as 970x250, or the other way round. Compare the `size` and `renderSize` rows of a day: `renderedWins` adds up to the same total, split differently, and `sizeMismatches` says how many moved.
 - **Fixed bids** at the limits of the price ranges, in the first bidder of each site. They are fake outliers: they distort its average CPM, and the distribution shows why.
 - **Raw lines** also carry `clientId` and `samplingRate`. In a request they travel once per batch; without them in the file, the rows could not be rebuilt from S3 alone.
 
 ### Why it is built like this
 
 - **Generate first, load later.** The files can be inspected, loaded again or compared. No clock and no real randomness are used after the parameters, so a problem can be reproduced.
+- **Counting a render does not wait for its win.** `renders` uses only values of the render event, its own size included, so step 3 can add it at once. Only `renderedWins`, `renderedRevenue` and the mismatch counters need the win. Counting the render in the size of the bid would have forced every render to wait, because a win that is late looks the same as one that never arrives.
+- **Clean once, keep the original.** `normalizeEvent` turns placeholders into one form before anything is counted, and S3 keeps the event as it came. If a cleaning rule is wrong, you fix it and rebuild the rows from the raw events, as far back as they are kept (7 days here); if the raw events were already cleaned, the original value would be lost. Without this step nothing fails: `rm` becomes one more country, `google` one more bidder, and `300,250` one more size, and the totals are quietly wrong. The function is pure, so step 3 can reuse it in the ingestion.
 - **Loading twice is safe, counting twice is not.** `BatchWriteItem` puts whole items: the second load writes the same values over the first. `UpdateItem ADD` would double them. We tested the check itself: after adding 1 to one counter by hand, the comparison reported `1 different`, and loading again repaired the row. This is the idea behind "rebuild the row from raw events and write it whole" in B1.7.
 - **Compare values, not counts.** After a double `ADD` the number of rows is the same. A count would say that everything is fine.
 - **`Scan` is only for this check.** It reads, and on real AWS charges, the whole table; with `--consistent-read`, which we need to see the last writes, it costs twice an eventually consistent read ([read operations](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html)). That is fine with 2,700 rows on an emulator. In production you would check a sample, or export the table, and the application would never `Scan` to answer a screen: every pattern of B1.6 is a `GetItem` or a `Query`, except raw events, which are listed by S3 prefix.
