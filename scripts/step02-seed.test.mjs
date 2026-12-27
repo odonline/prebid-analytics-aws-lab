@@ -307,6 +307,16 @@ test('at +05:30 the hour profile is half an hour off', () => {
   assert.deepEqual([...profile].map(([k, c]) => [k, c.requests]), [['all 23', 2]]);
 });
 
+test('a batch of ten responses does not fit in one transaction of 100 actions', () => {
+  const respond = (i, size) => ({
+    eventType: 'bidResponse', timestamp: start, bidder: `b${i}`, adUnitCode: 'u', domain: madrid.domain, geo: 'ES', deviceType: 'mobile',
+    cpm: 1, currency: 'USD', size, mediaType: 'banner', timeToRespond: 100,
+  });
+  const rowsFor = (sizeOf) => aggregate(madrid, Array.from({ length: 10 }, (_, i) => respond(i, sizeOf(i)))).length;
+  assert.equal(rowsFor(() => '300x250'), 110);
+  assert.equal(rowsFor((i) => `${300 + i}x250`), 128);
+});
+
 test('switches off: the counter is absent, not 0', () => {
   for (const row of aggregate(newYork, eventsOf(newYork))) {
     assert.ok(!row.pk.includes('#renderSize'));

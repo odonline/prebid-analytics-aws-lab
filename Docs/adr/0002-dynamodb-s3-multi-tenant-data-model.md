@@ -47,19 +47,20 @@ Expected benefits. Lesson 02, B4 verified the first two on the emulator (daily r
 - One table serves hourly and daily reads, so there is no hot/cold merge at read time.
 - Site totals and the list of all bidders, ad units, sizes, render sizes, domains or media types are one range `Query` (several pages if it passes 1 MB). No secondary index is planned.
 - New counters and dimensions are new attributes or a new `dimensionType`: no key change and no migration. Their history starts when they are added, except for what raw events still cover.
-- On-demand billing means no capacity planning.
+- On-demand billing means no capacity to reserve. It is not without limits: it can throttle above double the previous peak within 30 minutes ([on-demand mode](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/on-demand-capacity-mode.html)), so big loads must speed up gradually.
 
 Negative and risks:
-- `UpdateItem ADD` is not idempotent: a retried batch counts twice. B4 shows it: the same batch sent twice doubles `renderedRevenue` with no error. Step 3 must solve it (batch marker in the same transaction, or rebuild from raw events). The marker does not cover a CPM distribution row whose update passes the 4 KB limit of an expression: it cannot be split inside one transaction, so it must be rebuilt.
+- `UpdateItem ADD` is not idempotent: a retried batch counts twice. B4 shows it: the same batch sent twice doubles `renderedRevenue` with no error. Step 3 must solve it; the options are in lesson 02, B1.7: a marker written in the same transaction as the counters, or a rebuild from raw events. Two limits shape it. A transaction holds 100 actions, and ten responses of ten bidders already touch 110 rows. And a CPM distribution row whose update passes the 4 KB limit of an expression cannot be split inside one transaction; it can be written whole, or split over several transactions with a marker each.
 - Hot partition: all bidders of a site share a partition key, and every event adds to the same global item (partition limit of 1,000 write units per second). Needs aggregation before writing, or write sharding.
 - Reading one bidder reads the rows of all bidders. Geos or devices of a whole site need one query per bidder.
 - Write amplification: one batch updates items in eleven dimensions, twice (hourly and daily), and `BatchWriteItem` cannot add to counters.
-- `renderedWins`, `renderedRevenue` and the size mismatch counters need a render to be matched with its win, so step 3 needs state between batches. `renders` does not wait for the win.
+- A rebuild from raw events works only for the last 7 days, and hourly and daily rows live longer. An error found later cannot be repaired.
+- `renderedWins`, `renderedRevenue` and the size mismatch counters need a render to be matched with its win, and either can arrive first, so step 3 needs state between batches for pending wins and pending renders. That state adds writes. `renders` does not wait for the win.
 - `renderSize` can be compared with the ad server only for Prebid line items and after correcting for sampling. Subtracting the mismatches removes known differences only: renders with no size, or with a value such as `fluid` or `0x0`, stay in, and a technical size such as `1x1` counts as a difference. The rows do not say which bid size became which render size; that pair can be read only from raw events, for 7 days.
 - For sites whose offset is not a whole number of hours, the hourly rows of a day may not add up to the daily row.
 - A CPM below 0.005 USD rounds to 0. The CPM distribution keeps ranges, not exact prices.
 - `size` and `mediaType` are known only when a bid answers, and `renderSize` only when an ad renders, so fill rate and bid rate do not exist for them. By size, eCPM comes from `renderSize` and Prebid win rate from `size`.
-- TTL and lifecycle expiry are asynchronous (a few days); reads must filter expired rows and not depend on them.
+- TTL and lifecycle expiry are asynchronous. AWS documents "a few days" for TTL and gives no figure for S3. Reads must filter expired rows and not depend on the deletion.
 - Hourly detail is lost after the retention, so a range by hour of the day is limited to 7 days for bidders and 30 for the site. For sites whose offset is not a whole number of hours that profile is off by the rest: half an hour at +05:30, 45 minutes at +05:45. Daily rows never expire, so storage grows without bound in production, mostly from the CPM distribution (up to 521 price ranges per row).
 - Pool tenancy shares capacity between tenants (noisy neighbour); isolation by IAM is not testable in the emulator and is left to step 7.
 - Counters on a table with secondary indexes were not covered by the fidelity tests. A hand check in B4 with one index passed; the design has no such index.
