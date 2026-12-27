@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   LIMIT_CPMS, aggregate, cpmBucket, dimensionValues, isAccepted, localDate, localMidnights, makeBatches, makeSites, matchRenders,
-  normalizeEvent, rawObjects, toCents, utcHour,
+  hourProfile, localHour, normalizeEvent, rawObjects, toCents, utcHour,
 } from './step02-seed-lib.mjs';
 
 const DAY = 86400000;
@@ -274,11 +274,37 @@ test('at +05:30 one hourly row is split between two daily rows', () => {
   assert.deepEqual(rowsOf(rows, 'global', 'D#').map((r) => [r.sk, r.counters.requests]), [['D#2026-01-30#all', 1], ['D#2026-01-31#all', 1]]);
 });
 
-test('hourly rows expire 7 days after their hour, daily rows never', () => {
+test('hourly rows expire 9 days after their hour, those of the site total 32, daily rows never', () => {
+  const daysOf = (row) => (row.expiresAt - Date.parse(`${row.sk.slice(2, 15)}:00:00Z`) / 1000) / 86400;
   for (const row of aggregate(madrid, eventsOf(madrid))) {
     if (row.sk.startsWith('D#')) assert.equal(row.expiresAt, undefined);
-    else assert.equal(row.expiresAt, Date.parse(`${row.sk.slice(2, 15)}:00:00Z`) / 1000 + 7 * 86400);
+    else assert.equal(daysOf(row), row.pk.endsWith('#global') ? 32 : 9);
   }
+  const longWindow = { ...madrid, settings: { ...madrid.settings, liveWindowDays: 40 } };
+  for (const row of aggregate(longWindow, eventsOf(madrid)).filter((r) => r.sk.startsWith('H#'))) assert.equal(daysOf(row), 40);
+});
+
+test('hour of the day of the site, also when the clock changes', () => {
+  const madridHour = (iso) => localHour(Date.parse(iso), 'Europe/Madrid');
+  assert.deepEqual(['2026-10-24T23:00:00Z', '2026-10-25T00:00:00Z', '2026-10-25T01:00:00Z', '2026-10-25T02:00:00Z'].map(madridHour), ['01', '02', '02', '03']);
+  assert.deepEqual(['2026-03-29T00:00:00Z', '2026-03-29T01:00:00Z'].map(madridHour), ['01', '03']); // 02 does not exist
+  assert.equal(madridHour('2026-01-30T23:00:00Z'), '00'); // not 24
+});
+
+test('the hour profile adds the days up, and an hour that happens twice too', () => {
+  const row = (sk, requests) => ({ sk, counters: { requests } });
+  const profile = hourProfile([
+    row('H#2026-10-24T00#a#1', 1), row('H#2026-10-25T00#a#1', 10), row('H#2026-10-25T01#a#1', 100), row('H#2026-10-25T01#b', 5),
+  ], 'Europe/Madrid');
+  assert.deepEqual(Object.fromEntries(profile), { 'a#1 02': { requests: 111 }, 'b 02': { requests: 5 } });
+});
+
+test('at +05:30 the hour profile is half an hour off', () => {
+  const event = (iso) => ({ eventType: 'bidRequested', timestamp: Date.parse(iso), bidder: 'b', adUnitCode: 'u', domain: delhi.domain });
+  const events = [event('2026-01-30T18:15:00Z'), event('2026-01-30T18:45:00Z')];
+  assert.deepEqual(events.map((e) => localHour(e.timestamp, delhi.timeZone)), ['23', '00']);
+  const profile = hourProfile(rowsOf(aggregate(delhi, events), 'global', 'H#'), delhi.timeZone);
+  assert.deepEqual([...profile].map(([k, c]) => [k, c.requests]), [['all 23', 2]]);
 });
 
 test('switches off: the counter is absent, not 0', () => {

@@ -13,7 +13,7 @@ $tmp = "$out\access-patterns"
 if (Test-Path $tmp) { Remove-Item $tmp -Recurse }
 New-Item -ItemType Directory $tmp | Out-Null
 
-$script:checks = 0; $script:failures = 0
+$script:checks = 0; $script:failures = 0; $script:notRun = 0
 function Assert-Check([string]$name, [bool]$ok, [string]$detail = '') {
     $script:checks++
     if (-not $ok) { $script:failures++ }
@@ -121,7 +121,9 @@ $result = Invoke-RangeQuery $pk $window[0] "H#$end" $now
 Assert-Check 'AP3 all bidders, 24 h, end hour left out' (Test-SameRows $expected $result.Items) "$($window[0]) to H#$end, $($result.Count) rows"
 
 # The same window as if it were later: half of the hours have expired and TTL has not deleted them.
-$later = [DateTimeOffset]::new($endTime.AddHours(-12).AddDays(7), [TimeSpan]::Zero).ToUnixTimeSeconds()
+$expiries = @($expected | ForEach-Object { [long]$_.expiresAt.N } | Sort-Object -Unique)
+if ($expiries.Count -lt 2) { throw 'only one hour of the window is left: generate and load the seed again (lesson 02, B3)' }
+$later = $expiries[[math]::Floor(($expiries.Count - 1) / 2)]
 $late = Invoke-RangeQuery $pk $window[0] "H#$end" $later
 Assert-Check 'AP3 the filter hides expired rows' (Test-SameRows (Get-Expected $pk $window $later) $late.Items) "returned $($late.Count), read $($late.ScannedCount)"
 Assert-Check 'AP3 filtered rows are still read' ($late.Count -lt $late.ScannedCount)
@@ -162,6 +164,18 @@ $bidderRows | Group-Object -CaseSensitive { ($_.sk.S -split '#', 3)[2] } | ForEa
     [pscustomobject]@{ Bidder = $_.Name; RenderedWins = Get-Sum $_.Group 'renderedWins'; RenderedRevenue = $sum; USD = $sum / 100 / 1000 }
 } | Sort-Object RenderedRevenue -Descending | Format-Table -AutoSize | Out-String | Write-Host
 
+# ---------- AP10: performance by hour of the day ----------
+# Node adds the rows up: Windows PowerShell does not know time zone names such as Europe/Madrid.
+$range = $site.fullLocalDaysUtcHours
+foreach ($dimension in 'global', 'bidder') {
+    $result = Invoke-RangeQuery "$sitePk#$dimension" "H#$($range.from)" "H#$($range.to)" $now
+    [IO.File]::WriteAllText("$tmp\hours.json", ($result | ConvertTo-Json -Depth 10))
+    $text = & node "$PSScriptRoot\step02-hour-profile.mjs" "$tmp\hours.json" $out $site.siteId $dimension $now
+    $same = $LASTEXITCODE -eq 0
+    $text | Out-String | Write-Host
+    Assert-Check "AP10 hour of the day, $dimension" $same "$($result.Count) hourly rows of $($days.Count) days"
+}
+
 # ---------- AP5: which bidders exist? ----------
 $json = Invoke-Aws dynamodb query --table-name $SitesTable --output json `
     --key-condition-expression 'pk = :pk AND begins_with(sk, :prefix)' `
@@ -189,20 +203,27 @@ $geos = $geoRows | Group-Object -CaseSensitive { ($_.sk.S -split '#', 3)[2] } | 
 Assert-Check "AP7 geos of the site, $($bidders.Count) queries, add up to its total" ($geoRows.Count -gt 0 -and $unequal.Count -eq 0) "requests: $($geos -join ', ')"
 
 # ---------- AP8: raw events of one hour ----------
-# The busiest hour that still has an hourly row to compare with.
+# The busiest hour of the days that S3 still keeps. The hourly row of the site total lives longer than that.
+$rawDays = [int](Invoke-Aws s3api get-bucket-lifecycle-configuration --bucket $RawBucket --query 'Rules[0].Expiration.Days' --output text)
+$oldest = [DateTimeOffset]::UtcNow.AddDays(-$rawDays).ToString($hourFormat)
 $globalPk = "$sitePk#global"
 $busiest = $buckets.Keys | Where-Object { $_.StartsWith("$globalPk|H#") } | ForEach-Object { $buckets[$_][0] } |
-    Where-Object { [long]$_.expiresAt.N -gt $now } |
+    Where-Object { [string]::CompareOrdinal($_.sk.S, "H#$oldest") -gt 0 } |
     Sort-Object { [long]$_.samplingRateCount.N } -Descending | Select-Object -First 1
-$hour = ($busiest.sk.S -split '#', 3)[1]
-$prefix = "raw/$($site.siteId)/$($hour -replace '[-T]', '/')/"
-$keys = @((Invoke-Aws s3api list-objects-v2 --bucket $RawBucket --prefix $prefix --query 'Contents[].Key' --output json) -join '' | ConvertFrom-Json | ForEach-Object { $_ })
-$expectedKeys = @(Get-ChildItem "$out\$($prefix -replace '/', '\')" -File | ForEach-Object { "$prefix$($_.Name)" })
-Assert-Check 'AP8 objects of one site and hour' (($keys | Sort-Object) -join ' ' -ceq (($expectedKeys | Sort-Object) -join ' ')) "$prefix, $($keys.Count) objects"
-Invoke-Aws s3 cp "s3://$RawBucket/$prefix" "$tmp\raw" --recursive --only-show-errors
-$events = @(Get-ChildItem "$tmp\raw" -File | ForEach-Object { [IO.File]::ReadAllLines($_.FullName) } | ForEach-Object { $_ | ConvertFrom-Json })
-$counted = [long](Invoke-RangeQuery $globalPk "H#$hour" "H#$hour#~").Items[0].samplingRateCount.N
-Assert-Check 'AP8 the raw events are as many as the hourly row counted' ($events.Count -eq $counted -and @($events | Where-Object { $_.clientId -cne $site.siteId }).Count -eq 0) "$($events.Count) events"
+if ($busiest) {
+    $hour = ($busiest.sk.S -split '#', 3)[1]
+    $prefix = "raw/$($site.siteId)/$($hour -replace '[-T]', '/')/"
+    $keys = @((Invoke-Aws s3api list-objects-v2 --bucket $RawBucket --prefix $prefix --query 'Contents[].Key' --output json) -join '' | ConvertFrom-Json | ForEach-Object { $_ })
+    $expectedKeys = @(Get-ChildItem "$out\$($prefix -replace '/', '\')" -File | ForEach-Object { "$prefix$($_.Name)" })
+    Assert-Check 'AP8 objects of one site and hour' (($keys | Sort-Object) -join ' ' -ceq (($expectedKeys | Sort-Object) -join ' ')) "$prefix, $($keys.Count) objects"
+    Invoke-Aws s3 cp "s3://$RawBucket/$prefix" "$tmp\raw" --recursive --only-show-errors
+    $events = @(Get-ChildItem "$tmp\raw" -File | ForEach-Object { [IO.File]::ReadAllLines($_.FullName) } | ForEach-Object { $_ | ConvertFrom-Json })
+    $counted = [long](Invoke-RangeQuery $globalPk "H#$hour" "H#$hour#~").Items[0].samplingRateCount.N
+    Assert-Check 'AP8 the raw events are as many as the hourly row counted' ($events.Count -eq $counted -and @($events | Where-Object { $_.clientId -cne $site.siteId }).Count -eq 0) "$($events.Count) events"
+} else {
+    $script:notRun += 2
+    Write-Host "NOT RUN  AP8, 2 checks: S3 keeps $rawDays days and every hour of the seed is older"
+}
 
 # ---------- AP9: CPM distribution ----------
 $cpmPk = "$sitePk#bidderCpm#$($bidders[0])"
@@ -214,5 +235,5 @@ foreach ($range in $ranges) { $inRanges += Get-Sum $cpmRows $range }
 Assert-Check 'AP9 the price ranges add up to the responses' ($inRanges -gt 0 -and $inRanges -eq (Get-Sum $cpmRows 'responses')) "$inRanges bids in $($ranges.Count) ranges"
 
 Remove-Item $tmp -Recurse
-Write-Host "$script:checks checks, $script:failures failed"
+Write-Host "$script:checks checks, $script:failures failed$(if ($script:notRun) { ", $script:notRun NOT RUN" })"
 if ($script:failures) { throw 'an access pattern did not return what the seed holds' }

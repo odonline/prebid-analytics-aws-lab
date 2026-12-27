@@ -1,7 +1,7 @@
 # ADR 0002 - Multi-tenant data model on DynamoDB and S3
 
 - Status: Proposed (the access patterns were verified in B4; becomes Accepted after the last architecture review)
-- Date: 2026-12-25, revised 2026-12-26 after the architecture and migration parity reviews
+- Date: 2026-12-25, revised 2026-12-26 after the architecture and migration parity reviews, and 2026-12-27 (hourly retention, performance by hour of the day)
 - Step: 2 (see [lesson 02](../Learn/02-s3-dynamodb-tenant-model.md), Part B)
 
 ## Context
@@ -19,8 +19,8 @@ The platform we migrate keeps live counters in a Redis time-series store, cold s
 - **Counters** are integers updated with `UpdateItem ADD`. The source event of each one, the formulas and the dimensions that store it are defined in lesson 02, B1.4.
 - **Money** is stored as the sum of CPM in USD times 100, rounded per event. It is not cents earned: earned USD = value / 100 / 1000. `revenue` adds on `bidWon`; `renderedRevenue` adds when the render of that win is confirmed, and is the figure to report. The confirmation uses the time of the render and the dimension values of the win, except in `renderSize`, which uses the size of the render.
 - **Two sizes.** `size` is the size of the bid and `renderSize` the size the ad server reports for the render. `renders` by size exists only in `renderSize`; `renderedWins` and `renderedRevenue` are in both. Two counters measure the renders where they differ.
-- **Time.** Hourly rows use the UTC hour. Daily rows use the site-local date of the exact event time and are computed from events, not from hourly rows. Hourly rows carry `expiresAt` (start of the hour plus the retention, epoch seconds) and TTL; daily rows do not expire.
-- **`prebid-lab-raw-events`** (S3): `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, by UTC hour of the event, one object per batch and hour, with a `batchId` that does not change on retry. Every accepted event is stored, also the types that no counter uses. Objects keep the event as received; placeholder values are cleaned only for counting (lesson 02, B1.4). One lifecycle rule for the `raw/` prefix expires objects after 7 days (a lab value: the same window as the hourly rows, enough to reprocess a recent error without keeping events that may hold user data for longer).
+- **Time.** Hourly rows use the UTC hour. Daily rows use the site-local date of the exact event time and are computed from events, not from hourly rows. Hourly rows carry `expiresAt` (start of the hour plus the retention, epoch seconds) and TTL: 9 days, and 32 for the rows of `global`, so that performance by hour of the day covers 7 full days for bidders and 30 for the site. Never less than the live window of the site. Daily rows do not expire.
+- **`prebid-lab-raw-events`** (S3): `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, by UTC hour of the event, one object per batch and hour, with a `batchId` that does not change on retry. Every accepted event is stored, also the types that no counter uses. Objects keep the event as received; placeholder values are cleaned only for counting (lesson 02, B1.4). One lifecycle rule for the `raw/` prefix expires objects after 7 days (a lab value: enough to reprocess a recent error without keeping events that may hold user data for longer).
 - Users and their access to sites arrive with RDS (step 6).
 - Not handled for now, by decision of the lab owner: invalid traffic metrics, currency conversion and consent-blocking events. Adding them later would not change the keys.
 
@@ -37,12 +37,13 @@ Compared on paper only; none was run in the emulator.
 | Counter writes | Aggregate before writing, simple key | Write sharding: suffix on `pk`, sum on read | Sharding makes every read a fan-out; keep it for a partition that stays hot after aggregation |
 | Hourly and daily rows | Write both from the events | Roll-up job from hourly to daily | Half the writes, but local midnight falls inside a UTC hour for offsets such as +05:30, and an hourly row cannot be split |
 | Site time | IANA time zone name | Fixed offset in minutes | Wrong day boundaries for part of the year where there is daylight saving time |
+| Hourly retention | 9 days, 32 for `global` | 32 days for every dimension | `global` is one row per hour; the others multiply it by bidders, geos and ad units, for a question nobody asked yet |
 | Raw events | One object per batch and hour | One object per event | More requests and more small objects |
 | S3 retention | One rule for `raw/` | One rule per site | The limit of 1,000 lifecycle rules per bucket ([S3 docs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html)) would cap the number of sites |
 
 ## Consequences
 
-Expected benefits. Lesson 02, B4 verified the first two on the emulator (daily rows in every dimension, hourly rows for bidders, small data); the other two are not tested:
+Expected benefits. Lesson 02, B4 verified the first two on the emulator (daily rows in every dimension, hourly rows for bidders and the site total, small data); the other two are not tested:
 - One table serves hourly and daily reads, so there is no hot/cold merge at read time.
 - Site totals and the list of all bidders, ad units, sizes, render sizes, domains or media types are one range `Query` (several pages if it passes 1 MB). No secondary index is planned.
 - New counters and dimensions are new attributes or a new `dimensionType`: no key change and no migration. Their history starts when they are added, except for what raw events still cover.
@@ -59,6 +60,6 @@ Negative and risks:
 - A CPM below 0.005 USD rounds to 0. The CPM distribution keeps ranges, not exact prices.
 - `size` and `mediaType` are known only when a bid answers, and `renderSize` only when an ad renders, so fill rate and bid rate do not exist for them. By size, eCPM comes from `renderSize` and Prebid win rate from `size`.
 - TTL and lifecycle expiry are asynchronous (a few days); reads must filter expired rows and not depend on them.
-- Hourly detail is lost after the retention; daily rows never expire, so storage grows without bound in production, mostly from the CPM distribution (up to 521 price ranges per row).
+- Hourly detail is lost after the retention, so a range by hour of the day is limited to 7 days for bidders and 30 for the site. For sites whose offset is not a whole number of hours that profile is off by the rest: half an hour at +05:30, 45 minutes at +05:45. Daily rows never expire, so storage grows without bound in production, mostly from the CPM distribution (up to 521 price ranges per row).
 - Pool tenancy shares capacity between tenants (noisy neighbour); isolation by IAM is not testable in the emulator and is left to step 7.
 - Counters on a table with secondary indexes were not covered by the fidelity tests. A hand check in B4 with one index passed; the design has no such index.

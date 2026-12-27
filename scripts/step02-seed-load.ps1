@@ -22,9 +22,10 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $siteItems = [IO.File]::ReadAllLines("$out\sites.jsonl")
 $allRows = [IO.File]::ReadAllLines("$out\metrics.jsonl")
 $rows = @($allRows | Where-Object { $_ -notmatch '"expiresAt":\{"N":"(\d+)"\}' -or [long]$Matches[1] -gt $now })
-$hourly = @($rows | Where-Object { $_ -match '"expiresAt"' }).Count
+# The rows of the site total live longer than the others and would hide that all the others are gone.
+$hourly = @($rows | Where-Object { $_ -match '"expiresAt"' -and $_ -notmatch '"pk":\{"S":"SITE#[^#"]+#global"\}' }).Count
 Write-Host "metric rows: $($rows.Count) to use, $($allRows.Count - $rows.Count) expired and skipped"
-if ($hourly -eq 0) { Write-Warning 'no hourly row left: generate again with a base date closer to today' }
+if ($hourly -eq 0) { Write-Warning 'no hourly row left, except perhaps those of the site total (global): generate again with a base date closer to today' }
 
 if (-not $CheckOnly) {
     $batches = [math]::Ceiling($siteItems.Count / 25) + [math]::Ceiling($rows.Count / 25)

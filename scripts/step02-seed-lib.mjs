@@ -40,6 +40,29 @@ export function localDate(ms, timeZone) {
 
 export const utcHour = (ms) => new Date(ms).toISOString().slice(0, 13);
 
+const hourFormatters = new Map();
+// Hour of the day in the site's time zone, '00' to '23'.
+export function localHour(ms, timeZone) {
+  if (!hourFormatters.has(timeZone)) {
+    hourFormatters.set(timeZone, new Intl.DateTimeFormat('en-US', { timeZone, hour: '2-digit', hourCycle: 'h23' }));
+  }
+  return hourFormatters.get(timeZone).formatToParts(ms).find((x) => x.type === 'hour').value;
+}
+
+// AP10: adds up hourly rows by hour of the day of the site. Key: dimension value, a space, local hour.
+// A row belongs to the local hour in which its UTC hour starts, so at +05:30 the profile is half an hour off.
+export function hourProfile(rows, timeZone) {
+  const profile = new Map();
+  for (const { sk, counters } of rows) {
+    const [, period, ...value] = sk.split('#');
+    const key = `${value.join('#')} ${localHour(Date.parse(`${period}:00:00Z`), timeZone)}`;
+    const total = profile.get(key) ?? {};
+    for (const [name, n] of Object.entries(counters)) total[name] = (total[name] ?? 0) + n;
+    profile.set(key, total);
+  }
+  return profile;
+}
+
 // Instants in [start, end] where the site-local date changes. Offsets are multiples of 15 minutes.
 export function localMidnights(start, end, timeZone) {
   const found = [];
@@ -110,7 +133,8 @@ export function makeSites({ seed, sites }) {
     apiKey: uuidFrom(`${seed}|apiKey|${i}`),
     name: t.name, domain: t.domain, timeZone: t.timeZone, geos: t.geos,
     settings: {
-      priceGranularity: t.granularity, samplingRate: t.samplingRate, liveWindowDays: 3, hourlyRetentionDays: 7,
+      priceGranularity: t.granularity, samplingRate: t.samplingRate, liveWindowDays: 3,
+      hourlyRetentionDays: 9, globalHourlyRetentionDays: 32,
       trackAdUnits: true, trackGeo: true, trackRenders: t.trackRenders, trackViewable: t.trackRenders,
     },
   }));
@@ -278,7 +302,9 @@ const isKnownSize = (size) => /^[1-9]\d*x[1-9]\d*$/.test(size ?? '');
 
 export function aggregate(site, allEvents) {
   const { settings, siteId, timeZone } = site;
-  const retention = Math.max(settings.hourlyRetentionDays, settings.liveWindowDays) * DAY;
+  // Never below the live window. The site total is one row per hour, so it can live longer (B1.7, point 5).
+  const retentionOf = (dimension) => DAY * Math.max(settings.liveWindowDays,
+    dimension === 'global' ? settings.globalHourlyRetentionDays : settings.hourlyRetentionDays);
   const rows = new Map();
 
   function addTo(timestamp, [dimension, bidder, value], values) {
@@ -291,7 +317,7 @@ export function aggregate(site, allEvents) {
         row = { pk, sk, counters: {} };
         // A tracked counter starts at 0; an untracked one is absent, which readers show as "no data".
         for (const c of dimension === 'bidderCpm' ? ['responses'] : countersOf(dimension, settings)) row.counters[c] = 0;
-        if (prefix === 'H') row.expiresAt = (Date.parse(`${hour}:00:00Z`) + retention) / SECOND;
+        if (prefix === 'H') row.expiresAt = (Date.parse(`${hour}:00:00Z`) + retentionOf(dimension)) / SECOND;
         rows.set(`${pk}\n${sk}`, row);
       }
       for (const [name, n] of Object.entries(values)) {

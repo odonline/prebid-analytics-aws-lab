@@ -176,7 +176,7 @@ All names have the prefix `prebid-lab-`. Billing mode is on-demand (`PAY_PER_REQ
 | `SITE#{siteId}` | `META` | `name`, `domain`, `status`, `apiKeyHash` (SHA-256 hex), `timeZone` (IANA name, for example `Europe/Madrid`), `settings` (map) |
 | `SITE#{siteId}` | `DIM#{type}#{value}` | `firstSeen` (epoch seconds). One item per bidder, ad unit, geo, size, render size, device, domain or media type seen for the site |
 
-`settings` is a map: `priceGranularity` (the Prebid price granularity of the site, used to show the CPM distribution), `samplingRate`, `liveWindowDays`, `hourlyRetentionDays`, and the switches `trackAdUnits` (`adunit` and `bidderAdUnit`; with it off, `bidderCpm` keeps one `all` row per bidder), `trackGeo` (`bidderGeo`), `trackRenders` (`renders`, `renderedWins`, `renderedRevenue`, the two size mismatch counters and the `renderSize` rows) and `trackViewable` (`viewables`). With a switch off, those counters are not stored and reports show no data, not 0.
+`settings` is a map: `priceGranularity` (the Prebid price granularity of the site, used to show the CPM distribution), `samplingRate`, `liveWindowDays`, `hourlyRetentionDays`, `globalHourlyRetentionDays` (B1.7, point 5), and the switches `trackAdUnits` (`adunit` and `bidderAdUnit`; with it off, `bidderCpm` keeps one `all` row per bidder), `trackGeo` (`bidderGeo`), `trackRenders` (`renders`, `renderedWins`, `renderedRevenue`, the two size mismatch counters and the `renderSize` rows) and `trackViewable` (`viewables`). With a switch off, those counters are not stored and reports show no data, not 0.
 
 Why a time zone name and not an offset in minutes: with daylight saving time the offset of a site changes during the year, so a fixed number gives wrong day boundaries for months.
 
@@ -251,7 +251,7 @@ A counter name is not a definition. Two systems can both have `requests` and rep
 - **Sampling**: only `global` rows store `samplingRateSum` (rate times 10,000, integer) and `samplingRateCount`, one per accepted event. Effective rate = sum / count / 10000. A single "current rate" would keep only the last value of the day. Counters hold observed values and are never scaled.
 - **Missing is not zero**: `ADD` creates an attribute the first time it is used, so new counters need no migration. A row without the attribute has no data for it, and a reader must not show 0. For this to work, every write includes 0 for all the counters (the mismatch ones too) that the dimension stores and the site's switches leave on (`ADD` with 0 in step 3): a bidder with requests and no timeouts must read as 0 timeouts, not as "no data". Price buckets are the exception: only those with bids are written.
 
-Each row also has `updatedAt`, and hourly rows have `expiresAt`: a Number in epoch seconds, equal to the start of the row's hour plus the retention days (not "now" plus the retention, or reloading old data would extend its life). TTL is enabled on that attribute.
+Each row also has `updatedAt`, and hourly rows have `expiresAt`: a Number in epoch seconds, equal to the start of the row's hour plus the retention days of its dimension (B1.7, point 5; not "now" plus the retention, or reloading old data would extend its life). TTL is enabled on that attribute.
 
 Formulas (percentages from 0 to 100; a zero denominator returns 0; fill rate and bid rate are capped at 100). A metric is not available in a dimension that does not store its counters: `size`, `renderSize` and `mediaType` have no fill rate or bid rate; eCPM and ad server win rate need `renders`, so by size they come from `renderSize`; Prebid win rate needs `wins`, so it comes from `size`.
 
@@ -300,6 +300,7 @@ In this table `sites` and `metrics` are short for `prebid-lab-sites` and `prebid
 | AP7 | Geos or devices of the whole site | AP5, then one AP6 per bidder, in parallel | the one fan-out of this design |
 | AP8 | Raw events of a site in an hour | `ListObjectsV2` on S3 | prefix `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/` |
 | AP9 | CPM distribution of one bidder, in total or per ad unit | AP3 or AP4, ad units and buckets added up in the application | `pk=SITE#{id}#bidderCpm#{bidder}` |
+| AP10 | Performance by hour of the day, for the site, one bidder or all, over the last 7 or 30 full days | one `Query` on `metrics`; the application converts each UTC hour to the site's time zone and adds the hours up | `pk=SITE#{id}#global` or `SITE#{id}#bidder`, `sk BETWEEN H#{start} AND H#{end}` |
 
 "Top bidders" is AP3 or AP4 plus a sum and a sort in the application.
 
@@ -307,7 +308,16 @@ The end of a range is exclusive. `BETWEEN` includes both limits, but `H#2026-01-
 
 AP1 needs no secondary index: the SDK sends the `clientId` (the site id) together with the `apiKey`, so the item is found by its primary key and the hash is compared. A lookup by `apiKey` alone would need a global secondary index or a key item; that is not part of this flow.
 
-Hourly rows for rolling windows up to 48 hours and daily rows for whole days is a lab rule. Calendar ranges are computed from the site-local date, not from the UTC date.
+Which rows to read is a lab rule: hourly rows for rolling windows of up to 48 hours and for the profile by hour of the day (AP10), daily rows for everything else. Calendar ranges are computed from the site-local date, not from the UTC date.
+
+The current day is also AP4: its daily row exists from the first event and grows during the day. Its numbers are partial, and the screen must say so.
+
+AP10 answers "at what time of the day does this site earn more?". Daily rows cannot answer it.
+
+- **Range**: up to 30 full days for the site and 7 for bidders, because that is how long their hourly rows live (B1.7, point 5). The API must refuse a longer range, or the oldest days would be missing with no error. Like AP3, it filters `expiresAt`.
+- **Sum, then divide.** Each hour of the day shows the sum of its counters over the range, and the ratios (eCPM, win rate) are computed from those sums. The average of daily ratios is wrong: a day with 2 renders would weigh as much as a day with 2,000.
+- **Clock changes.** On the day the clock goes back one local hour happens twice, and on the day it goes forward one does not exist. Each UTC hour is converted on its own, so the sum is right; that hour just covers more or less time.
+- **Offsets that are not whole hours.** At +05:30 one UTC hour covers parts of two local hours. The row is assigned to the local hour in which it starts, so the profile of that site is half an hour off (45 minutes at +05:45).
 
 ### B1.7 - Production topics this design raises
 
@@ -315,7 +325,14 @@ Hourly rows for rolling windows up to 48 hours and daily rows for whole days is 
 2. **Retries count twice.** `ADD` is not idempotent: if a batch is sent again after a timeout, the counters grow again, and AWS documents that atomic counters can overcount ([atomic counters](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html#WorkingWithItems.AtomicCounters)). The same event can also arrive in two different batches, so step 3 must drop repeated events too, not only repeated batches. Aggregating first does not fix it: a flush that fails halfway has the same problem. Options for step 3: a marker item per batch written in the same transaction as the counters, or rebuilding the row from raw events and writing it whole. The marker works only if every row fits in one update and the batch in one transaction (100 items); a `bidderCpm` row may not fit (point 7), so those rows need the rebuild. B4 shows the double count by sending a batch twice.
 3. **Write amplification.** One batch touches the global item plus one item per value of the other ten dimensions, in both an hourly and a daily row. More dimensions mean more writes per batch: that is the cost of tracking them. `BatchWriteItem` cannot help: it only puts or deletes, replaces whole items and cannot add to a counter ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html): up to 25 put or delete requests, 16 MB, no updates). Counters need `UpdateItem`, one call per item. The seed in B3 can use `BatchWriteItem` only because it writes already-aggregated rows.
 4. **Hourly and daily rows.** Both are written from the events. A roll-up job that builds daily rows from hourly rows would halve the writes, but it is wrong for sites whose offset is not a whole number of hours (B1.3).
-5. **Retention.** Hourly rows expire after `max(hourlyRetentionDays, liveWindowDays)` days (7 by default, our own choice for the lab); retention never goes below the live window, and it must stay above 2 days because the rolling window reads up to 48 hours of hourly rows. After that only the daily rows remain. Daily rows have no TTL in this lab; in production their growth is a cost to review. `bidderCpm` has the biggest rows (up to 521 buckets, a few KB each), so AP9 over a month with many ad units can pass 1 MB and must read several pages.
+5. **Retention.** The questions decide it, not the table. AP10 needs 7 full days of every bidder and 30 of the site, so there are two values: hourly rows expire 9 days after their hour, and those of `global` after 32. Never less than the live window: `max(hourlyRetentionDays, liveWindowDays)`, and the same with `globalHourlyRetentionDays`. The result must also stay above 2 days, because the rolling window (AP3) reads up to 48 hours of hourly rows.
+   - Why 9 and 32: the oldest hour of the last N full local days is a little more than N + 1 days old when the current day ends (an hour more if the clock went back). With 7 days, part of the first day would be gone. The rest is margin.
+   - Why not 32 for all: `global` has one row per hour, about 720 in 30 days. The other dimensions multiply that by bidders, geos and ad units.
+   - A site with lower values can ask for fewer days, so the API must take the longest range from the settings of the site.
+   - Changing the retention does not change the rows already written: each keeps its `expiresAt`. In production a longer retention fills up day by day, unless you update the old rows. The lab hides this, because it loads every row again.
+   - Hourly rows now outlive raw events (7 days). A counting error found later than that can no longer be repaired from S3.
+
+   After that only the daily rows remain. Daily rows have no TTL in this lab; in production their growth is a cost to review. `bidderCpm` has the biggest rows (up to 521 buckets, a few KB each), so AP9 over a month with many ad units can pass 1 MB and must read several pages.
 6. **TTL is asynchronous.** The timestamp must be a Number in epoch seconds, items with another type are ignored, and DynamoDB deletes expired items "within a few days of their expiration time" ([Time to Live](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/howitworks-ttl.html)). The page says to use filter expressions to remove expired items from `Query` and `Scan` results. So reads must not rely on TTL for correctness: AP3 filters `expiresAt` if the rolling window may reach expired rows. A filter does not lower the cost, because it is applied after the items are read ([filter expressions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html)). The emulator cannot show the deletion in hours (lesson gap 1).
 7. **Limits to respect.** Item size 400 KB, partition key value 2048 bytes and sort key value 1024 bytes ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html)). One `Query` response holds up to 1 MB, counted before the filter ([pagination](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.Pagination.html)), so a site with many ad units needs several pages: the reader must follow `LastEvaluatedKey`. An expression string holds up to 4 KB ([constraints](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html)), so one `UpdateItem` may not fit all the buckets of a `bidderCpm` row: splitting it in two is not safe to retry, because a transaction cannot hold two actions on the same item ([transaction limits](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html#limits-dynamodb-transactions)). Step 3 must rebuild such a row and write it whole. Ingestion must also bound the size of each event and the number of values per dimension; the exact bounds are decided in step 3.
 8. **Loader.** `BatchWriteItem` can return `UnprocessedItems`; the loader must resend them with exponential backoff, and one call must not contain two operations on the same item ([BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html)).
@@ -323,7 +340,7 @@ Hourly rows for rolling windows up to 48 hours and daily rows for whole days is 
 ### B1.8 - What the seed must do (B3)
 
 - Random seed and base date are parameters. Everything that identifies or dates a record comes from them (`siteId`, `apiKey`, `batchId`, `adId`, `updatedAt`, `firstSeen`), so a second run with the same values generates exactly the same rows and the same S3 objects. With other values, run the delete and create scripts first, or old and new data mix.
-- Choose a base date close to today: hourly rows expire 7 days after their hour. The loader skips hourly rows that have already expired and warns if none is left, so what is generated never changes but what is loaded depends on the day. The queries of B4 take their window from the base date, not from the clock.
+- Choose a base date close to today: hourly rows expire 9 days after their hour (32 those of `global`). The loader skips hourly rows that have already expired and warns if none is left apart from those of `global`, so what is generated never changes but what is loaded depends on the day. The queries of B4 take their window from the base date, not from the clock.
 - Generate events first, then compute both hourly and daily rows from them.
 - Include one site at +05:30 and one with daylight saving time. The base date is rarely near a clock change, so also check the local date function on a day of change, for example 2026-10-25 in `Europe/Madrid`.
 - Generate files first and load them in a second step. The loader uses the AWS CLI (no SDK until step 3) behind the emulator guard of [scripts/lab-common.ps1](../../scripts/lab-common.ps1), and reads `UnprocessedItems` from each response, because the CLI ends with success even when some items were not written.
@@ -424,7 +441,7 @@ With the emulator running and the resources of B2 created, from the repo root:
    .\scripts\step02-seed-batch.test.ps1
    ```
 
-   Expected: `pass 21` and `fail 0`; then two `PASS` lines.
+   Expected: `pass 24` and `fail 0`; then two `PASS` lines.
 
 2. Generate.
 
@@ -444,7 +461,7 @@ With the emulator running and the resources of B2 created, from the repo root:
 
 4. Run step 3 again. Expected: the same three lines. The data did not double. To compare without writing, add `-CheckOnly`.
 
-`seed-output/manifest.json` holds the parameters, the site ids, the fake API keys and `fullLocalDays`: the days that B4 can ask for. The window is cut in UTC, so the first and last local day of each site are incomplete.
+`seed-output/manifest.json` holds the parameters, the site ids, the fake API keys and `fullLocalDays`: the days that B4 can ask for (`fullLocalDaysUtcHours` is the same range in UTC hours). The window is cut in UTC, so the first and last local day of each site are incomplete.
 
 If it fails with `extra` rows or objects, the tables hold data of another seed or base date (for example, you generated again the next day). Totals would be wrong, so run the delete and create scripts, then load again. There is one more cause: an interrupted double count (B4). Rows of the same seed that expired after an earlier load are accepted: TTL has not deleted them yet.
 
@@ -470,7 +487,7 @@ If it fails with `extra` rows or objects, the tables hold data of another seed o
 - **Partial failure.** `BatchWriteItem` is not atomic: each put is, the batch is not. It can succeed and still return `UnprocessedItems`. The loader sends only those again, waits longer each time (exponential backoff) with a random part (jitter, so that several workers do not retry at the same moment), and stops with an error at the limit. The emulator did not return unprocessed items, so this logic is verified only with the fake responses of its test.
 - **Workers.** On the lab machine each AWS CLI call takes over 3 seconds, almost all of it starting the program. One call at a time took 7 minutes; 6 workers (`-Workers`) took a bit over 3 on a CPU with 6 cores. The time goes into starting processes, so we expect little from more workers than cores (not measured). An SDK keeps one process and its connections open: that is one reason to use it from step 3.
 - **Request limit.** Requests = site items / 25 + metric rows / 25, each rounded up, plus one `PutObject` per raw file. The loader prints the number and stops above `-MaxCalls` (500) before writing anything. Retries, the listing and the final scans are not counted. On real AWS this habit avoids a costly mistake.
-- **Expired rows are skipped.** Loading an hourly row whose `expiresAt` is in the past would pay to write something that TTL deletes. With an old base date only daily rows are left, and the loader warns.
+- **Expired rows are skipped.** Loading an hourly row whose `expiresAt` is in the past would pay to write something that TTL deletes. With an old base date only daily rows and perhaps hourly rows of `global` are left, and the loader warns. The warning does not count `global`: those rows live longer and would hide that all the others are gone. To see it, generate with a base date about 15 days ago and run the loader with `-CheckOnly`: it warns, then fails because the emulator holds other data, and writes nothing. Generate again with your normal base date afterwards.
 - **Only `seed-output/raw` is uploaded**, never the folder above it: the manifest holds API keys. They are fake here, but uploading a whole folder is a common way to leak real ones.
 
 ### Production view
@@ -487,24 +504,25 @@ The design made promises: one query per screen, no index, a range with an exclus
 
 | File | What it does |
 |------|--------------|
-| [scripts/step02-access-patterns.ps1](../../scripts/step02-access-patterns.ps1) | AP1 and AP3 to AP9, read only |
+| [scripts/step02-access-patterns.ps1](../../scripts/step02-access-patterns.ps1) | AP1 and AP3 to AP10, read only |
+| [scripts/step02-hour-profile.mjs](../../scripts/step02-hour-profile.mjs) | the hour-of-the-day part of AP10, called by the script above |
 | [scripts/step02-double-count.ps1](../../scripts/step02-double-count.ps1), [its request builder](../../scripts/step02-double-count.mjs) | AP2: sends the same batch twice |
 | [scripts/step02-index-counters.ps1](../../scripts/step02-index-counters.ps1) | gap 4: counters on a table with a secondary index |
 | [scripts/step02-seed-load.ps1](../../scripts/step02-seed-load.ps1) `-CheckOnly` | compares the emulator with the files and writes nothing |
 
 ### Run
 
-You need the emulator running and the seed of B3 loaded, with its three default sites. The scripts take the dates from `seed-output/manifest.json`, so they also work some days after you generated the data. When all the hourly rows of the window have expired (7 days), the first script stops and asks you to generate again.
+You need the emulator running and the seed of B3 loaded, with its three default sites. The scripts take the dates from `seed-output/manifest.json`, so they also work some days after you generated the data. When all the hourly rows of the window have expired (9 days), the first script stops and asks you to generate again. Raw events are kept for less time (7 days): between the two, the script does not run the two checks of AP8 and says `NOT RUN`.
 
-1. Read patterns, 2 to 3 minutes:
+1. Read patterns, 1 to 3 minutes:
 
    ```powershell
    .\scripts\step02-access-patterns.ps1
    ```
 
-   Expected: one `PASS` line per check, a small "top bidders" table and `28 checks, 0 failed`. With another number of `--bidders` the number of checks changes, because AP6 runs once per bidder.
+   Expected: one `PASS` line per check, a small "top bidders" table, a table by hour of the day and `30 checks, 0 failed`. With another number of `--bidders` the number of checks changes, because AP6 runs once per bidder.
 
-2. The double count, 3 to 4 minutes (it makes about 50 calls, one process each):
+2. The double count, 2 to 4 minutes (it makes about 50 calls, one process each):
 
    ```powershell
    .\scripts\step02-double-count.ps1
@@ -532,10 +550,26 @@ You need the emulator running and the seed of B3 loaded, with its three default 
 
    We learned this the hard way. The first time we ran `-CheckOnly`, the parameter did not exist yet, PowerShell ignored it without a word and the script did a full load. So we have no comparison from before that load. `[CmdletBinding()]` in the script now turns an unknown parameter into an error. In production, a "check only" or "dry run" option that is silently ignored is a write.
 
+### See the script stop
+
+A check that cannot fail is worth little. The first two need other files and no load:
+
+| Do this first | Expected from `step02-access-patterns.ps1` |
+|---|---|
+| `node scripts/step02-seed-generate.mjs --base-date` with a date 15 days ago | the AP1 checks pass (the sites have the same ids), then it stops: every hourly row of the window has expired |
+| `node scripts/step02-seed-generate.mjs --sites 2` | it stops at once: it needs the three sites |
+
+Then generate again with the base date you loaded.
+
+The third one changes the bucket. With a seed more than a day old, run `.\scripts\step02-create-resources.ps1 -RawRetentionDays 1`. Expected from the access patterns: `28 checks, 0 failed, 2 NOT RUN`. Run `step02-create-resources.ps1` without parameters to go back to 7 days. Never do this on a real bucket to test: a shorter retention also applies to the objects already stored, and S3 may delete them before you change it back.
+
+Finish with `-CheckOnly`. If it reports missing objects, load again.
+
 ### What the checks prove, and what they do not
 
 - They prove **keys, ranges and reads**: each query returns exactly the expected rows, with every attribute. The expected rows are chosen from an explicit list of hours or days, not with the text comparison that the query uses, or both could share the same mistake.
-- They do not prove the **counting rules** of B1.4. The rows in the emulator were loaded from the same files, so those rules rest on the tests of B3. AP8 is a small extra check: the raw events of an hour are as many as the hourly row counted.
+- They do not prove the **counting rules** of B1.4. The rows in the emulator were loaded from the same files, so those rules rest on the tests of B3. AP8 is a small extra check: the raw events of an hour are as many as the hourly row counted. AP10 is another: it counts the raw events by their own local hour and compares that with the hourly rows added up, for the counters that need only one event (requests, responses, wins, `revenue`, renders; for the site also auctions and the number of events). The eCPM in its table uses `renderedRevenue`, which rests on the matching tests of B3.
+- AP10 is run on the full days of the seed, 2 by default, and only for a site whose offset is a whole number of hours. It proves the query and the conversion, not a range of 30 days. Clock changes and +05:30 are in the tests of B3.
 - **An empty result never passes.** Nothing equals nothing, and a wrong key returns nothing without any error.
 - **A refusal is checked by its code.** The second `PutItem` must fail with `ConditionalCheckFailedException`. If any error were accepted, a stopped emulator would look like a success.
 - Not exercised: the 24-hour window (AP3) is run for `bidder` only, because the other dimensions have the same key shape and are read by day (AP4); AP2 writes one `DIM#` item, although a real batch would try all its dimension values; the inactive site of AP1 is simulated in memory, because the seed has none; AP7 sends its queries one after another, and an application would send them in parallel; "top bidders" shows sums only, not the other formulas of B1.4.
@@ -549,6 +583,8 @@ You need the emulator running and the seed of B3 loaded, with its three default 
 - **AP4, no data.** The site with renders switched off has no `renders` attribute. The API must send "no data", not 0.
 - **Top bidders.** Divide the sum by 100 and by 1,000 to get USD: a few thousand units are a few cents.
 - **AP9.** The price ranges add up to `responses`, over several rows added in the application.
+- **AP8, two retentions.** The script takes only hours that S3 still keeps. It counts from the hour of the event; S3 counts from the creation of the object, which is later here, so the script is on the safe side.
+- **AP10, small numbers.** An hour can show a high win rate with two wins. Show the counts next to the ratios. An hour can also have an eCPM and no auctions: its render comes from a win of the hour before.
 
 ### Which writes can be repeated
 

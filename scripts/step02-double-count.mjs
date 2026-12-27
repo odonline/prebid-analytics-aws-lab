@@ -11,7 +11,7 @@ const at = Date.parse(windowUtc.endExclusive) - 12 * 3600 * 1000; // noon UTC of
 
 const site = {
   siteId: uuidFrom('double-count|site'), domain: 'double-count.example', timeZone: 'Europe/Madrid',
-  settings: { samplingRate: 1, liveWindowDays: 3, hourlyRetentionDays: 7, trackAdUnits: true, trackGeo: true, trackRenders: true, trackViewable: true },
+  settings: { samplingRate: 1, liveWindowDays: 3, hourlyRetentionDays: 9, globalHourlyRetentionDays: 32, trackAdUnits: true, trackGeo: true, trackRenders: true, trackViewable: true },
 };
 const auction = {
   auctionId: uuidFrom('double-count|auction'), adUnitCode: 'div-top', domain: site.domain, geo: 'ES', deviceType: 'mobile',
