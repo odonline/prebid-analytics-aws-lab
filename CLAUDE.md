@@ -114,8 +114,11 @@ anomalies, bidder throttling, bid floors, AI analysis.
   when neither event has an adId. We prefer to report too little revenue.
 - Events of another domain, decided by me: dropped once at the input of the ingestion;
   nothing else checks the domain.
-- B4 done: scripts/step02-access-patterns.ps1 (28 checks), step02-double-count.ps1 and
+- B4 done: scripts/step02-access-patterns.ps1 (30 checks), step02-double-count.ps1 and
   step02-index-counters.ps1, run on the emulator; seed data unchanged. ADR 0002 still
   Proposed. Pending, from the other session: lab-verifier, migration-parity-reviewer,
   architecture-reviewer on ADR 0002, lesson-reviewer to close part B.
+- Retention, decided by me on 2026-12-27: hourly rows 9 days, those of `global` 32, raw events 7.
+  AP10 added: performance by hour of the day, up to 30 full days for the site and 7 for
+  bidders; counters are summed per hour and ratios computed from the sums.
 - Next: step 3 (TypeScript API), not approved yet.
