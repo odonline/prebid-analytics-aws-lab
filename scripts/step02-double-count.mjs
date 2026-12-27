@@ -13,9 +13,15 @@ const site = {
   siteId: uuidFrom('double-count|site'), domain: 'double-count.example', timeZone: 'Europe/Madrid',
   settings: { samplingRate: 1, liveWindowDays: 3, hourlyRetentionDays: 7, trackAdUnits: true, trackGeo: true, trackRenders: true, trackViewable: true },
 };
-const common = { auctionId: uuidFrom('double-count|auction'), adUnitCode: 'div-top', domain: site.domain, geo: 'ES', deviceType: 'mobile', bidder: 'rubicon' };
+const auction = {
+  auctionId: uuidFrom('double-count|auction'), adUnitCode: 'div-top', domain: site.domain, geo: 'ES', deviceType: 'mobile',
+  pageUrl: `https://${site.domain}/`, userAgent: 'Mozilla/5.0 (fake)',
+  prebidVersion: '9.0.0', analyticsVersion: '1.0.0', schemaVersion: '1.0.0',
+};
+const common = { ...auction, bidder: 'rubicon' };
 const bid = { cpm: 2.5, currency: 'USD', size: '300x250', mediaType: 'banner' };
 const events = [
+  { eventType: 'auctionInit', timestamp: at, ...auction },
   { eventType: 'bidRequested', timestamp: at, ...common },
   { eventType: 'bidResponse', timestamp: at + 200, ...common, ...bid, timeToRespond: 200 },
   { eventType: 'bidWon', timestamp: at + 1500, ...common, ...bid, adId: 'ad-1' },

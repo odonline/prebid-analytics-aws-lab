@@ -21,7 +21,11 @@ function report(name, expected, actual, mayRemain = new Set()) {
     failed = true;
     console.log(`  FAIL, first problem: ${[...missing, ...different, ...extra][0]}`);
   }
-  if (extra.length) console.log('  Extra data comes from another seed or base date. Run the delete and create scripts, then load again.');
+  if (extra.length) {
+    console.log('  Extra data comes from another seed or base date, or from an interrupted step02-double-count.ps1.');
+    console.log('  If you interrupted that script and did not generate again since, run it again: it cleans up.');
+    console.log('  Otherwise run the delete and create scripts, then load again.');
+  }
 }
 
 const byKey = (items) => new Map(items.map((i) => [`${i.pk.S} ${i.sk.S}`, JSON.stringify(sorted(i))]));

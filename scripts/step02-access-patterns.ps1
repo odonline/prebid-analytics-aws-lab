@@ -157,7 +157,7 @@ $noRenders = @(Get-DailyRows "SITE#$($siteNoRenders.siteId)#global" @($siteNoRen
 Assert-Check 'AP4 renders switched off: the attribute is missing, not 0' ($noRenders.Count -gt 0 -and @($noRenders | Where-Object { $_.renders -or -not $_.wins }).Count -eq 0)
 
 # "Top bidders": the query cannot sort by a counter, so the application adds up and sorts.
-$bidderRows | Group-Object { ($_.sk.S -split '#', 3)[2] } | ForEach-Object {
+$bidderRows | Group-Object -CaseSensitive { ($_.sk.S -split '#', 3)[2] } | ForEach-Object {
     $sum = Get-Sum $_.Group 'renderedRevenue'
     [pscustomobject]@{ Bidder = $_.Name; RenderedWins = Get-Sum $_.Group 'renderedWins'; RenderedRevenue = $sum; USD = $sum / 100 / 1000 }
 } | Sort-Object RenderedRevenue -Descending | Format-Table -AutoSize | Out-String | Write-Host
@@ -185,7 +185,7 @@ foreach ($dimension in 'bidderAdUnit', 'bidderDevice') {
     Assert-Check "AP6 $dimension of $($bidders[0])" (Test-SameRows (Get-Expected "$sitePk#$dimension#$($bidders[0])" $dayPeriods) $rows) "$($rows.Count) rows"
 }
 $unequal = @('requests', 'responses', 'wins', 'renderedRevenue' | Where-Object { (Get-Sum $geoRows $_) -ne (Get-Sum $globalRows $_) })
-$geos = $geoRows | Group-Object { ($_.sk.S -split '#', 3)[2] } | ForEach-Object { "$($_.Name) $(Get-Sum $_.Group 'requests')" }
+$geos = $geoRows | Group-Object -CaseSensitive { ($_.sk.S -split '#', 3)[2] } | ForEach-Object { "$($_.Name) $(Get-Sum $_.Group 'requests')" }
 Assert-Check "AP7 geos of the site, $($bidders.Count) queries, add up to its total" ($geoRows.Count -gt 0 -and $unequal.Count -eq 0) "requests: $($geos -join ', ')"
 
 # ---------- AP8: raw events of one hour ----------

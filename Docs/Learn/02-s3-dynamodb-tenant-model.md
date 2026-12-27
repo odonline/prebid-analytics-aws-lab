@@ -446,7 +446,7 @@ With the emulator running and the resources of B2 created, from the repo root:
 
 `seed-output/manifest.json` holds the parameters, the site ids, the fake API keys and `fullLocalDays`: the days that B4 can ask for. The window is cut in UTC, so the first and last local day of each site are incomplete.
 
-If it fails with `extra` rows or objects, the tables hold data of another seed or base date (for example, you generated again the next day). Totals would be wrong, so run the delete and create scripts, then load again. Rows of the same seed that expired after an earlier load are accepted: TTL has not deleted them yet.
+If it fails with `extra` rows or objects, the tables hold data of another seed or base date (for example, you generated again the next day). Totals would be wrong, so run the delete and create scripts, then load again. There is one more cause: an interrupted double count (B4). Rows of the same seed that expired after an earlier load are accepted: TTL has not deleted them yet.
 
 ### What to look at in the data
 
@@ -512,6 +512,8 @@ You need the emulator running and the seed of B3 loaded, with its three default 
 
    Expected: a table with two lines, one per send. `ExactRows` is 22 in both: all the rows hold exactly one, then exactly two times the batch. `Requests` goes from 1 to 2 and `RenderedRevenue` from 250 to 500. `DimensionItem` is `created`, then `refused`; `RawObjects` stays at 1. The last line starts with `OK:`.
 
+   If you interrupt it, its test rows stay in the tables and `-CheckOnly` reports them as `extra`. Run it again: it cleans up before it starts. That works only with the same `seed-output/`, because the keys come from its base date. If you generated again in between, use the delete and create scripts and load again.
+
 3. Counters and an index, under a minute:
 
    ```powershell
@@ -560,7 +562,7 @@ A retry is normal: a request can time out after the server did the work. One bat
 
 An operation that leaves the same state when it is repeated is called idempotent. The counters are the only writes here that are not, and they hold the money. This part only shows the problem; the options are in B1.7, point 2, and step 3 decides.
 
-Look also at the number of calls: four events became 22 updates, two for each of the eleven dimensions. That is the write amplification of B1.7, and the reason to add up events before writing.
+Look also at the number of calls: five events became 22 updates, two for each of the eleven dimensions. That is the write amplification of B1.7, and the reason to add up events before writing.
 
 The batch has no no-bids, timeouts or errors, but its rows hold those counters with 0: `ADD` with 0 creates the attribute, which is what "missing is not zero" (B1.4) needs. The script fails if one is missing.
 
