@@ -7,7 +7,7 @@ Goal: have the tools installed and verified before starting the lab. Every later
 | Tool | Why the lab needs it | Version verified |
 |------|----------------------|------------------|
 | Docker | Runs the AWS emulator container (lesson 01) and later local services | 29.1.3 |
-| Node.js + npm | TypeScript API, CDK and React dashboard (lessons 03-05) | Node 24.24.0, npm 11.21.3 |
+| Node.js + npm | Seed scripts (lesson 02, Node only), then TypeScript API, CDK and React dashboard (lessons 03-05) | Node 24.24.0, npm 11.21.3 |
 | Git | Version control for the lab repo | 2.41.0.windows.3 |
 | AWS CLI v2 | Talks to the emulator, and later to real AWS | 2.44.8 |
 

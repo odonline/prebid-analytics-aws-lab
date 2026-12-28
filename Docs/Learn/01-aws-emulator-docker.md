@@ -213,4 +213,4 @@ To reset the emulator state, stop it (Ctrl+C) and run [emulator/run.ps1](../../e
 
 - The RPM comes from `downloads.aws.com`, which is not an `amazonaws.com` host. It is the host named in the official guide.
 
-Next: step 2, S3 and DynamoDB with a per-tenant data model (lesson 02, not written yet).
+Next: [Lesson 02](02-s3-dynamodb-tenant-model.md), S3 and DynamoDB with a per-tenant data model.
