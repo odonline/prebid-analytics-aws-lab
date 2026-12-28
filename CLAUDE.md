@@ -118,7 +118,8 @@ anomalies, bidder throttling, bid floors, AI analysis.
   step02-index-counters.ps1, run on the emulator; seed data unchanged. ADR 0002 still
   Proposed. Pending, from the other session: lab-verifier, migration-parity-reviewer,
   architecture-reviewer on ADR 0002, lesson-reviewer to close part B.
-- Retention, decided by me on 2026-12-27: hourly rows 9 days, those of `global` 32, raw events 7.
-  AP10 added: performance by hour of the day, up to 30 full days for the site and 7 for
-  bidders; counters are summed per hour and ratios computed from the sums.
+- Retention, decided by me on 2026-12-27: hourly rows 9 days, those of `global` 92, raw events 7.
+  AP10 added: performance by hour of the day, any dates in the last 90 full days for the site
+  and 7 for bidders; counters are summed per hour and ratios computed from the sums. The best
+  hour is the one with the highest sum of `renderedRevenue`; "no data" if renders are not tracked.
 - Next: step 3 (TypeScript API), not approved yet.
