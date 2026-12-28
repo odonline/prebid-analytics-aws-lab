@@ -6,8 +6,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  MAX_BIDDERS, MAX_SITES, MIN_AUCTIONS, aggregate, dimensionValues, localDate, localMidnights, makeBatches, makeSites,
-  rawObjects, sha256, toItem, utcHour,
+  MAX_BIDDERS, MAX_SITES, MIN_AUCTIONS, aggregate, dimensionValues, firstUtcHour, localDate, localMidnights, makeBatches, makeSites,
+  rawObjects, sha256, toItem,
 } from './step02-seed-lib.mjs';
 
 const DAY = 86400000;
@@ -55,8 +55,8 @@ for (const site of makeSites({ seed: args.seed, sites })) {
   siteInfo.push({
     siteId: site.siteId, apiKey: site.apiKey, name: site.name, timeZone: site.timeZone,
     fullLocalDays: midnights.slice(0, -1).map((t) => localDate(t, site.timeZone)),
-    // The same days as a range of UTC hours, for AP10. The end is exclusive.
-    fullLocalDaysUtcHours: { from: utcHour(midnights[0]), to: utcHour(midnights.at(-1)) },
+    // The UTC hours that start inside those days, for AP10. The end is exclusive.
+    fullLocalDaysUtcHours: { from: firstUtcHour(midnights[0]), to: firstUtcHour(midnights.at(-1)) },
   });
 }
 

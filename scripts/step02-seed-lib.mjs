@@ -40,6 +40,10 @@ export function localDate(ms, timeZone) {
 
 export const utcHour = (ms) => new Date(ms).toISOString().slice(0, 13);
 
+// First UTC hour that starts at or after an instant. AP10 uses it for both ends of a range of local days,
+// so every row belongs to the local day in which it starts.
+export const firstUtcHour = (ms) => utcHour(Math.ceil(ms / HOUR) * HOUR);
+
 const hourFormatters = new Map();
 // Hour of the day in the site's time zone, '00' to '23'.
 export function localHour(ms, timeZone) {

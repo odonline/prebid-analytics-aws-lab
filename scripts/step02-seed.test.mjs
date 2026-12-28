@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  LIMIT_CPMS, aggregate, cpmBucket, dimensionValues, isAccepted, localDate, localMidnights, makeBatches, makeSites, matchRenders,
+  LIMIT_CPMS, aggregate, cpmBucket, dimensionValues, firstUtcHour, isAccepted, localDate, localMidnights, makeBatches, makeSites, matchRenders,
   hourProfile, localHour, normalizeEvent, rawObjects, toCents, utcHour,
 } from './step02-seed-lib.mjs';
 
@@ -318,6 +318,16 @@ test('at +05:30 the hour profile is half an hour off', () => {
   assert.deepEqual(events.map((e) => localHour(e.timestamp, delhi.timeZone)), ['23', '00']);
   const profile = hourProfile(rowsOf(aggregate(delhi, events), 'global', 'H#'), delhi.timeZone);
   assert.deepEqual([...profile].map(([k, c]) => [k, c.requests]), [['all 23', 2]]);
+});
+
+test('at +05:30 a range of local days starts and ends half an hour late', () => {
+  const [from, to] = localMidnights(Date.parse('2026-01-30T00:00:00Z'), Date.parse('2026-02-01T00:00:00Z'), delhi.timeZone).map(firstUtcHour);
+  assert.deepEqual([from, to], ['2026-01-30T19', '2026-01-31T19']);   // local midnight is 18:30 UTC
+  assert.equal(firstUtcHour(Date.parse('2026-01-30T23:00:00Z')), '2026-01-30T23');   // a whole-hour offset does not move
+  // Local times: 23:45 the day before, 00:15 and 00:45 of the day, 00:15 and 00:45 the day after.
+  const times = ['2026-01-30T18:15:00Z', '2026-01-30T18:45:00Z', '2026-01-30T19:15:00Z', '2026-01-31T18:45:00Z', '2026-01-31T19:15:00Z'];
+  const inRange = times.filter((iso) => iso.slice(0, 13) >= from && iso.slice(0, 13) < to);
+  assert.deepEqual(inRange, ['2026-01-30T19:15:00Z', '2026-01-31T18:45:00Z']);
 });
 
 test('a batch of ten responses does not fit in one transaction of 100 actions', () => {
