@@ -7,14 +7,63 @@ This lesson is written in parts as the step progresses.
 - Part A (this file, below): check that the emulator supports what the design needs.
 - Part B: the data model (B1), the resource scripts (B2), the seed data (B3) and the access patterns (B4). ADR 0002 stays `Proposed` until its last review.
 
+## Prerequisites
+
+- [Lesson 00](00-prerequisites.md) and [lesson 01](01-aws-emulator-docker.md) done: tools installed, image `aws-emulator` built, `aws sts get-caller-identity` verified.
+- Two PowerShell terminals at the repo root: terminal 1 runs the emulator, terminal 2 runs the commands of this lesson.
+- Internet access only to install the skill of Part A and to rebuild the image.
+- No npm packages: the Node scripts use only what Node includes.
+
+| Tool | Version used |
+|------|--------------|
+| Shell | Windows PowerShell 5.1 |
+| AWS CLI | 2.44.8 |
+| Node.js | 24.24.0 |
+| Docker | 29.1.3 |
+| AWS Emulator | 1.0.1393 |
+
+If a command stops, go to [If something stops](#if-something-stops).
+
+## Words used in this lesson
+
+Storage:
+
+| Word | Meaning |
+|------|---------|
+| Item | One record of a DynamoDB table: a set of named attributes. This lesson also calls it a row |
+| Partition key (`pk`) | The part of the key that chooses the partition where the item is stored |
+| Sort key (`sk`) | The part of the key that orders the items with the same `pk`. `pk` and `sk` together identify one item |
+| `Query` | Reads a range of sort keys of **one** `pk`. This is why the keys are designed from the questions |
+| Global secondary index (GSI) | A copy of the table's data that DynamoDB keeps up to date with other keys, to find items by another attribute |
+| Write unit | What a write costs: one unit per item of up to 1 KB, rounded up, and double in a transaction ([read and write operations](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html)) |
+| TTL | Time to live: DynamoDB deletes an item some time after the date in one of its attributes |
+| Idempotent | An operation that leaves the same state when it is repeated |
+| Flush | One write of the totals added up in memory since the last one |
+| Live window (`liveWindowDays`) | A setting of each site: how many recent days it treats as live. Hourly rows are never kept for less. It is not the rolling window of up to 48 hours that a screen asks for (AP3) |
+
+Advertising:
+
+| Word | Meaning |
+|------|---------|
+| Prebid | The open source library that asks several bidders for a price, in the browser, before the ad server decides |
+| Ad unit | A place on the page where an ad can go |
+| Bidder | A company that answers with a price for an ad unit |
+| Auction | One round of asking the bidders. `auctions` counts it once per ad unit |
+| Win and render | A bid wins in Prebid (`bidWon`); a render is the ad that was really shown (`renderAd`). A win can fail to render |
+| Ad server | The system that makes the last decision about what is shown. It can prefer its own ads |
+| Line item | An entry of the ad server that says what may fill a place and at what price. Prebid bids compete through line items |
+| CPM and eCPM | CPM is a price per 1,000 impressions. eCPM is what 1,000 renders really earned: `renderedRevenue / renders / 100` (B1.4) |
+| Geo | The country of the visitor |
+| SDK | In this lesson, the analytics script on the pages of the site: it sends the events. The library that calls AWS from code is always called "AWS SDK" |
+
 ## Part A - Can the emulator do what the design needs?
 
-Before designing, we verify the AWS operations we plan to use. The emulator documentation has no list of supported services. It says that anything not implemented returns HTTP `501 NotImplemented`, and that fidelity is measured with public tests ([Fidelity in AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html), [Checking whether your project works](https://docs.aws.amazon.com/emulator/latest/userguide/check-project.html)). So we check in two ways:
+Before designing, we verify the AWS operations we plan to use. The emulator documentation has no list of supported services. It says that anything not implemented returns HTTP `501 NotImplemented`, and that fidelity is measured with public tests ([Fidelity in AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html), [Checking whether your project works](https://docs.aws.amazon.com/emulator/latest/userguide/check-project.html)). So we checked in two ways:
 
-1. Option 1: the `aws-emulator` skill and the published fidelity tests.
-2. Option 2 (fallback for what option 1 cannot confirm): a script that runs the operations by hand.
+1. Option 1 (steps 1 to 5): the `aws-emulator` skill and the published fidelity tests. It needs an AI agent. You do not need to repeat it: read the result and the gaps.
+2. Option 2 (step 6): a script that runs the operations by hand, for what option 1 cannot confirm. **This one you must run.**
 
-### Step 1 - Install the `aws-emulator` skill (once)
+### Step 1 - Install the `aws-emulator` skill (once, optional)
 
 The skill teaches an AI coding agent how to install, connect and check the emulator. Source: [Getting started with an AI coding agent](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-agent.html).
 
@@ -32,7 +81,18 @@ Notes:
 - Other commands: `update-skill` and `remove-skill` with the same `--skill-name` and `--agent` ([Managing skills with the AWS CLI](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/aws-cli.html)).
 - Restart your agent session if it does not list the skill. Then ask it, for example: "Does `dynamodb:UpdateItem` with ADD work on AWS Emulator?"
 
-### Step 2 - What the check does
+### Step 2 - What the check does (record of our check)
+
+You do not need to repeat it. To do it with your own agent, with the skill installed, ask:
+
+```text
+Use the aws-emulator skill. For each operation in the table "Step 3 - Operations to check" of
+Docs/Learn/02-s3-dynamodb-tenant-model.md, check whether it works on the latest release of AWS
+Emulator, with the "single operation" path of the skill. For each one give the direct traces, their
+result in the score report and a verdict. Say which behaviour no trace proves. Do not change the repo.
+```
+
+This text sums up what we asked over several messages; it was not run in this exact form. The counts change with every release, so expect other numbers than those of step 4.
 
 For each operation (the skill's "single operation" path):
 
@@ -58,7 +118,7 @@ The operations come from the data model we plan (Part B): per-site hourly and da
 | S3 | `CreateBucket`, `PutObject`, `GetObject`, `ListObjectsV2` | raw events by site and date |
 | S3 | `PutBucketLifecycleConfiguration` | retention of raw events |
 
-### Step 4 - Result of the check (option 1)
+### Step 4 - Result of the check (record of our check, option 1)
 
 Run on 2026-12-25 against release `v1.0.1393` (score report scored on commit `bb47e478`, sha256 of the report `544214ab81489e3b5da5d95afb749f2c9e364575a4d2e1279af4e0a893a3a8b2`). Corpus commit `f50b34c6`. The image first built in lesson 01 was `1.0.1388` (commit `928670c`), older than the release checked, so it was rebuilt (see "Keeping the emulator current" below). It now reports `1.0.1393`, commit `bb47e478`, the same commit the score report was made on.
 
@@ -81,7 +141,7 @@ Run on 2026-12-25 against release `v1.0.1393` (score report scored on commit `bb
 
 How this was done, honestly:
 - The check was applied in its short "single operation" form. The "direct" choice of traces is a judgment made by reading their assertions, not a mechanical match, and the quotes were not re-verified by a tool.
-- `jq` is not installed on this machine, so the report was read with a small Node.js script instead of the `jq` commands in the skill. The result lookup is the same.
+- `jq` is not installed on this machine, so the report was read with a small Node.js script instead of the `jq` commands in the skill. The result lookup is the same. That script was temporary and is not in the repo.
 - The "with result" counts leave out traces that have no result in the report (for example skipped or not run for that release).
 
 ### Step 5 - Gaps: what the fidelity tests do not prove
@@ -368,7 +428,7 @@ AP10 answers "at what time of the day does this site earn more?". Daily rows can
 - Choose a base date close to today: hourly rows expire 9 days after their hour (92 those of `global`). The loader skips hourly rows that have already expired and warns if none is left apart from those of `global`, so what is generated never changes but what is loaded depends on the day. The queries of B4 take their window from the base date, not from the clock.
 - Generate events first, then compute both hourly and daily rows from them.
 - Include one site at +05:30 and one with daylight saving time. The base date is rarely near a clock change, so also check the local date function on a day of change, for example 2026-10-25 in `Europe/Madrid`.
-- Generate files first and load them in a second step. The loader uses the AWS CLI (no SDK until step 3) behind the emulator guard of [scripts/lab-common.ps1](../../scripts/lab-common.ps1), and reads `UnprocessedItems` from each response, because the CLI ends with success even when some items were not written.
+- Generate files first and load them in a second step. The loader uses the AWS CLI (no AWS SDK until step 3) behind the emulator guard of [scripts/lab-common.ps1](../../scripts/lab-common.ps1), and reads `UnprocessedItems` from each response, because the CLI ends with success even when some items were not written.
 - Generated files go to a folder ignored by git.
 - Sites, bidders, days and auctions are parameters with small defaults. Each call loads 25 rows, so the loader prints how many calls it will make and stops above a limit.
 - Events look like the ones a real SDK sends: `size` only on `bidResponse` and `bidWon` (text, `300x250`) and `renderAd` (a list, `[300, 250]`, or `null` for an empty slot: the ad server library documents text, a list or `null`, [SlotRenderEndedEvent](https://developers.google.com/publisher-tag/reference#googletag.events.SlotRenderEndedEvent)); `mediaType` only on `bidResponse` and `bidWon`; domain, geo and device type on all, except the cases below. `adId` is on `bidWon`, `renderAd` and `bidViewable`, not on `bidResponse`. `auctionEnd` is sent only for ad units that got bids, `renderAd` also says who filled the slot in `winner` (`prebid`, `google` or `none`), and `bidderError` has a `statusMessage`.
@@ -514,9 +574,9 @@ If it fails with `extra` rows or objects, the tables hold data of another seed o
 - **Compare values, not counts.** After a double `ADD` the number of rows is the same. A count would say that everything is fine.
 - **`Scan` is only for this check.** It reads, and on real AWS charges, the whole table; with `--consistent-read`, which we need to see the last writes, it costs twice an eventually consistent read ([read operations](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html)). That is fine with 2,700 rows on an emulator. In production you would check a sample, or export the table, and the application would never `Scan` to answer a screen: every pattern of B1.6 is a `GetItem` or a `Query`, except raw events, which are listed by S3 prefix.
 - **Partial failure.** `BatchWriteItem` is not atomic: each put is, the batch is not. It can succeed and still return `UnprocessedItems`. The loader sends only those again, waits longer each time (exponential backoff) with a random part (jitter, so that several workers do not retry at the same moment), and stops with an error at the limit. The emulator did not return unprocessed items, so this logic is verified only with the fake responses of its test.
-- **Workers.** On the lab machine each AWS CLI call takes over 3 seconds, almost all of it starting the program. One call at a time took 7 minutes; 6 workers (`-Workers`) took a bit over 3 on a CPU with 6 cores. The time goes into starting processes, so we expect little from more workers than cores (not measured). An SDK keeps one process and its connections open: that is one reason to use it from step 3.
+- **Workers.** On the lab machine each AWS CLI call takes over 3 seconds, almost all of it starting the program. One call at a time took 7 minutes; 6 workers (`-Workers`) took a bit over 3 on a CPU with 6 cores. The time goes into starting processes, so we expect little from more workers than cores (not measured). The AWS SDK keeps one process and its connections open: that is one reason to use it from step 3.
 - **Request limit.** Requests = site items / 25 + metric rows / 25, each rounded up, plus one `PutObject` per raw file. The loader prints the number and stops above `-MaxCalls` (500) before writing anything. Retries, the listing and the final scans are not counted. On real AWS this habit avoids a costly mistake.
-- **Expired rows are skipped.** Loading an hourly row whose `expiresAt` is in the past would pay to write something that TTL deletes. With an old base date only daily rows and perhaps hourly rows of `global` are left, and the loader warns. The warning does not count `global`: those rows live longer and would hide that all the others are gone. To see it, generate with a base date about 15 days ago and run the loader with `-CheckOnly`: it warns, then fails because the emulator holds other data, and writes nothing. Generate again with your normal base date afterwards.
+- **Expired rows are skipped.** Loading an hourly row whose `expiresAt` is in the past would pay to write something that TTL deletes. With an old base date only daily rows and perhaps hourly rows of `global` are left, and the loader warns. The warning does not count `global`: those rows live longer and would hide that all the others are gone. To see it, do test 1 of "See the script stop" (B4) and, before you restore your seed, run the loader with `-CheckOnly`: it warns, then fails because the emulator holds other data, and writes nothing.
 - **Only `seed-output/raw` is uploaded**, never the folder above it: the manifest holds API keys. They are fake here, but uploading a whole folder is a common way to leak real ones.
 
 ### Production view
@@ -581,18 +641,66 @@ You need the emulator running and the seed of B3 loaded, with its three default 
 
 ### See the script stop
 
-A check that cannot fail is worth little. The first two need other files and no load:
+A check that cannot fail is worth little. Tests 1 and 2 only change the files, and load nothing. Run everything in the same terminal, because the variables live there.
 
-| Do this first | Expected from `step02-access-patterns.ps1` |
-|---|---|
-| `node scripts/step02-seed-generate.mjs --base-date` with a date 15 days ago | the AP1 checks pass (the sites have the same ids), then it stops: every hourly row of the window has expired |
-| `node scripts/step02-seed-generate.mjs --sites 2` | it stops at once: it needs the three sites |
+**Before.** The generator deletes `seed-output/` with its manifest, so first keep the parameters of the seed you loaded:
 
-Then generate again with the base date you loaded.
+```powershell
+$loaded = (Get-Content .\seed-output\manifest.json -Raw | ConvertFrom-Json).parameters
+$loaded
+```
 
-The third one changes the bucket. With a seed more than a day old, run `.\scripts\step02-create-resources.ps1 -RawRetentionDays 1`. Expected from the access patterns: `28 checks, 0 failed, 2 NOT RUN`. Run `step02-create-resources.ps1` without parameters to go back to 7 days. Never do this on a real bucket to test: a shorter retention also applies to the objects already stored, and S3 may delete them before you change it back.
+Expected: six values, from `seed` to `auctions`.
 
-Finish with `-CheckOnly`. If it reports missing objects, load again.
+**Test 1, expired rows.** Files of 15 days ago:
+
+```powershell
+$old = [DateTime]::UtcNow.AddDays(-15).ToString('yyyy-MM-dd')
+node scripts/step02-seed-generate.mjs --seed $loaded.seed --base-date $old
+.\scripts\step02-access-patterns.ps1
+```
+
+Expected: the AP1 checks pass (the sites have the same ids), then it stops: every hourly row of the window has expired.
+
+**Test 2, missing site.**
+
+```powershell
+node scripts/step02-seed-generate.mjs --sites 2
+.\scripts\step02-access-patterns.ps1
+```
+
+Expected: it stops at once, because it needs the three sites.
+
+**Restore the files** of the seed you loaded:
+
+```powershell
+node scripts/step02-seed-generate.mjs --seed $loaded.seed --base-date $loaded.baseDate --days $loaded.days --sites $loaded.sites --bidders $loaded.bidders --auctions $loaded.auctions
+.\scripts\step02-seed-load.ps1 -CheckOnly
+```
+
+Expected: `0 missing, 0 different, 0 extra` three times. The same parameters give the same files, so nothing has to be loaded.
+
+**Test 3, raw events that S3 no longer keeps.** This one changes the bucket and needs a seed whose base date is yesterday (UTC) or earlier. If `$loaded.baseDate` is today, load another seed first:
+
+```powershell
+.\scripts\step02-delete-resources.ps1
+.\scripts\step02-create-resources.ps1
+node scripts/step02-seed-generate.mjs --base-date ([DateTime]::UtcNow.AddDays(-1).ToString('yyyy-MM-dd'))
+.\scripts\step02-seed-load.ps1
+```
+
+If you loaded another seed, repeat the "Before" block, because `$loaded` is out of date.
+
+Then set one day of retention, run the patterns and go back to 7 days:
+
+```powershell
+.\scripts\step02-create-resources.ps1 -RawRetentionDays 1
+.\scripts\step02-access-patterns.ps1
+.\scripts\step02-create-resources.ps1
+.\scripts\step02-seed-load.ps1 -CheckOnly
+```
+
+Expected: `28 checks, 0 failed, 2 NOT RUN` from the patterns, `7` days in the last `OK:` line of the create script, and zeros at the end. If `-CheckOnly` reports missing objects, load again. Never do this on a real bucket to test: a shorter retention also applies to the objects already stored, and S3 may delete them before you change it back.
 
 ### What the checks prove, and what they do not
 
@@ -650,6 +758,37 @@ We assume that a site has tens of bidders and not thousands (step 3 sets the lim
 - **Consistency.** These queries use the default, eventually consistent reads: half the price of strongly consistent ones, and the answer may not show a write that just finished ([read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)). That is enough for a dashboard. The check of the seed uses `--consistent-read`, because it must see the last write.
 - **Fan-out.** AP7 needs one query per bidder. In parallel, its time is that of the slowest query, and the more queries, the more likely one is slow or fails. The API of step 3 must decide what to show when one fails: a partial total that looks complete is the worst option.
 - **Time.** On this machine each call takes seconds, almost all of it starting the CLI. These times say nothing about DynamoDB.
+
+### Cleanup (optional)
+
+Keep everything if you go on to step 3. To remove what this lesson created, from the repo root:
+
+```powershell
+.\scripts\step02-delete-resources.ps1
+Remove-Item -Recurse -Force .\seed-output
+```
+
+- `seed-output/` is ignored by git, but it holds API keys. They are fake here; with real ones, deleting the local copy would not be optional.
+- Stop the emulator with Ctrl+C in terminal 1. That also clears any `cap-check-*` bucket or table left by an interrupted capability check, because the state is in memory.
+- Close terminal 2: its variables point at the emulator.
+- To remove the skill, in a new terminal: `aws agent-toolkit remove-skill --skill-name aws-emulator --agent claude-code --region us-east-1`.
+
+## If something stops
+
+For problems with Docker, the emulator or certificates, see [Troubleshooting in lesson 01](01-aws-emulator-docker.md#troubleshooting). The messages of the scripts of this lesson:
+
+| Message | Cause | What to do |
+|---------|-------|------------|
+| `aws sts get-caller-identity failed` | The emulator is not running, or is still starting | Start `.\emulator\run.ps1` in terminal 1, wait for the startup lines and run the script again. If the emulator is running, look at `Get-ChildItem Env:AWS_*`: another endpoint variable, such as `AWS_ENDPOINT_URL_STS`, may send the call elsewhere. Open a new terminal |
+| `table ... is missing` or `bucket ... is missing`; or `aws dynamodb get-item failed` right after the `site:` line of the access patterns; or `aws dynamodb batch-write-item failed` in the double count | The emulator was restarted and is empty: its state is in memory. This is the usual case when you come back another day | `step02-create-resources.ps1`, then `step02-seed-load.ps1`. The files are still in `seed-output/`, so you do not need to generate again unless their hourly rows have expired |
+| `every hourly row of the window has expired`, `only one hour of the window is left` or the warning `no hourly row left` | The seed is too old | Delete and create the resources, generate without `--base-date`, load |
+| `seed-output is missing` | Nothing was generated, or the folder was deleted | Generate, then load |
+| `the emulator does not hold what was generated`, with `extra` rows | The emulator holds another seed, or an interrupted double count left its rows | Run `step02-double-count.ps1` again if you interrupted it and did not generate again since. Otherwise delete and create the resources, then load |
+| the same message, with `missing` or `different` rows only | A load did not finish, or a row was changed | Load again |
+| `too many calls` | The seed needs more requests than the limit | Generate less data, or pass `-MaxCalls` with the number of the message |
+| `a worker failed` | One of the parallel loads failed | Read the AWS error above it, fix it and load again: loading twice is safe |
+| `Stop: AWS_ENDPOINT_URL_... is set` | That variable would send S3 or DynamoDB calls to another place | `Remove-Item` the variable, as the message says |
+| `Stop: account is ...` | The calls do not reach the emulator | Do not go on. Look at `Get-ChildItem Env:AWS_*` and open a new terminal |
 
 ## Next
 
