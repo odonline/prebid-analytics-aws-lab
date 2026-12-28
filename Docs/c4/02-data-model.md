@@ -17,7 +17,7 @@ C4Container
 
     System_Boundary(emu, "AWS Emulator (Docker, 127.0.0.1:9297)") {
       ContainerDb(sites, "prebid-lab-sites", "DynamoDB", "Site settings, hashed apiKey, dimension values per site")
-      ContainerDb(metrics, "prebid-lab-metrics", "DynamoDB", "Hourly and daily counters per site and dimension, TTL on hourly rows (9 days, 32 for the site total)")
+      ContainerDb(metrics, "prebid-lab-metrics", "DynamoDB", "Hourly and daily counters per site and dimension, TTL on hourly rows (9 days, 92 for the site total)")
       ContainerDb(raw, "prebid-lab-raw-events", "S3", "Event batches by site and hour, lifecycle expiry")
     }
   }

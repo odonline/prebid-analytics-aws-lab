@@ -274,14 +274,27 @@ test('at +05:30 one hourly row is split between two daily rows', () => {
   assert.deepEqual(rowsOf(rows, 'global', 'D#').map((r) => [r.sk, r.counters.requests]), [['D#2026-01-30#all', 1], ['D#2026-01-31#all', 1]]);
 });
 
-test('hourly rows expire 9 days after their hour, those of the site total 32, daily rows never', () => {
+test('hourly rows expire 9 days after their hour, those of the site total 92, daily rows never', () => {
   const daysOf = (row) => (row.expiresAt - Date.parse(`${row.sk.slice(2, 15)}:00:00Z`) / 1000) / 86400;
   for (const row of aggregate(madrid, eventsOf(madrid))) {
     if (row.sk.startsWith('D#')) assert.equal(row.expiresAt, undefined);
-    else assert.equal(daysOf(row), row.pk.endsWith('#global') ? 32 : 9);
+    else assert.equal(daysOf(row), row.pk.endsWith('#global') ? 92 : 9);
   }
-  const longWindow = { ...madrid, settings: { ...madrid.settings, liveWindowDays: 40 } };
-  for (const row of aggregate(longWindow, eventsOf(madrid)).filter((r) => r.sk.startsWith('H#'))) assert.equal(daysOf(row), 40);
+  const longWindow = { ...madrid, settings: { ...madrid.settings, liveWindowDays: 100 } };
+  for (const row of aggregate(longWindow, eventsOf(madrid)).filter((r) => r.sk.startsWith('H#'))) assert.equal(daysOf(row), 100);
+});
+
+test('the retention covers 90 full days of the site total and 7 of the others, plus the current day', () => {
+  const { hourlyRetentionDays, globalHourlyRetentionDays } = madrid.settings;
+  for (const { timeZone } of sites) {
+    const midnights = localMidnights(Date.parse('2026-01-01T00:00:00Z'), Date.parse('2027-02-01T00:00:00Z'), timeZone);
+    for (const [fullDays, retention] of [[90, globalHourlyRetentionDays], [7, hourlyRetentionDays]]) {
+      for (let i = 0; i + fullDays + 1 < midnights.length; i++) {
+        const oldestRow = Date.parse(`${utcHour(midnights[i])}:00:00Z`);
+        assert.ok(oldestRow + retention * DAY > midnights[i + fullDays + 1]);   // alive until the current day ends
+      }
+    }
+  }
 });
 
 test('hour of the day of the site, also when the clock changes', () => {

@@ -134,7 +134,7 @@ export function makeSites({ seed, sites }) {
     name: t.name, domain: t.domain, timeZone: t.timeZone, geos: t.geos,
     settings: {
       priceGranularity: t.granularity, samplingRate: t.samplingRate, liveWindowDays: 3,
-      hourlyRetentionDays: 9, globalHourlyRetentionDays: 32,
+      hourlyRetentionDays: 9, globalHourlyRetentionDays: 92,
       trackAdUnits: true, trackGeo: true, trackRenders: t.trackRenders, trackViewable: t.trackRenders,
     },
   }));
