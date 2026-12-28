@@ -1,7 +1,7 @@
 # ADR 0002 - Multi-tenant data model on DynamoDB and S3
 
 - Status: Proposed (the access patterns were verified in B4; becomes Accepted after the last architecture review)
-- Date: 2026-12-25, revised 2026-12-26 after the architecture and migration parity reviews, and 2026-12-27 (hourly retention, performance by hour of the day)
+- Date: 2026-12-25, revised 2026-12-26 after the architecture and migration parity reviews, and 2026-12-27 (hourly retention, performance by hour of the day, meaning of a batch)
 - Step: 2 (see [lesson 02](../Learn/02-s3-dynamodb-tenant-model.md), Part B)
 
 ## Context
@@ -20,7 +20,7 @@ The platform we migrate keeps live counters in a Redis time-series store, cold s
 - **Money** is stored as the sum of CPM in USD times 100, rounded per event. It is not cents earned: earned USD = value / 100 / 1000. `revenue` adds on `bidWon`; `renderedRevenue` adds when the render of that win is confirmed, and is the figure to report. The confirmation uses the time of the render and the dimension values of the win, except in `renderSize`, which uses the size of the render.
 - **Two sizes.** `size` is the size of the bid and `renderSize` the size the ad server reports for the render. `renders` by size exists only in `renderSize`; `renderedWins` and `renderedRevenue` are in both. Two counters measure the renders where they differ.
 - **Time.** Hourly rows use the UTC hour. Daily rows use the site-local date of the exact event time and are computed from events, not from hourly rows. Hourly rows carry `expiresAt` (start of the hour plus the retention, epoch seconds) and TTL: 9 days, and 92 for the rows of `global`, so that performance by hour of the day covers 7 full days for bidders and 90 for the site. Never less than the live window of the site. Daily rows do not expire.
-- **`prebid-lab-raw-events`** (S3): `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, by UTC hour of the event, one object per batch and hour, with a `batchId` that does not change on retry. Every accepted event is stored, also the types that no counter uses. Objects keep the event as received; placeholder values are cleaned only for counting (lesson 02, B1.4). One lifecycle rule for the `raw/` prefix expires objects after 7 days (a lab value: enough to reprocess a recent error without keeping events that may hold user data for longer).
+- **`prebid-lab-raw-events`** (S3): `raw/{siteId}/{yyyy}/{MM}/{dd}/{HH}/{batchId}.jsonl`, by UTC hour of the event, one object per batch and hour. A batch is a group written by the ingestion and may join many SDK requests; its `batchId` and content must not change on retry. Every accepted event is stored, also the types that no counter uses. Objects keep the event as received; placeholder values are cleaned only for counting (lesson 02, B1.4). One lifecycle rule for the `raw/` prefix expires objects after 7 days (a lab value: enough to reprocess a recent error without keeping events that may hold user data for longer).
 - Users and their access to sites arrive with RDS (step 6).
 - Not handled for now, by decision of the lab owner: invalid traffic metrics, currency conversion and consent-blocking events. Adding them later would not change the keys.
 
@@ -38,7 +38,7 @@ Compared on paper only; none was run in the emulator.
 | Hourly and daily rows | Write both from the events | Roll-up job from hourly to daily | Half the writes, but local midnight falls inside a UTC hour for offsets such as +05:30, and an hourly row cannot be split |
 | Site time | IANA time zone name | Fixed offset in minutes | Wrong day boundaries for part of the year where there is daylight saving time |
 | Hourly retention | 9 days, 92 for `global` | 92 days for every dimension | `global` is one row per hour; the others multiply it by bidders, geos and ad units, for a question nobody asked yet |
-| Raw events | One object per batch and hour | One object per event | More requests and more small objects |
+| Raw events | One object per group of the ingestion and hour | One object per event, or per SDK request | More requests and more small objects. For example, at 200 events per second, one per SDK request of 10 events costs about 259 USD a month in `PUT` requests (us-east-1, 2026-12-27; calculation in lesson 02, B1.5) |
 | S3 retention | One rule for `raw/` | One rule per site | The limit of 1,000 lifecycle rules per bucket ([S3 docs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html)) would cap the number of sites |
 
 ## Consequences
@@ -54,6 +54,7 @@ Negative and risks:
 - Hot partition: all bidders of a site share a partition key, and every event adds to the same global item (partition limit of 1,000 write units per second). Needs aggregation before writing, or write sharding.
 - Reading one bidder reads the rows of all bidders. Geos or devices of a whole site need one query per bidder.
 - Write amplification: one batch updates items in eleven dimensions, twice (hourly and daily), and `BatchWriteItem` cannot add to counters.
+- `batchId` makes a retry of the ingestion safe, not a request that the browser sends again: it can land in another group. Step 3 must drop repeated events before counting them.
 - A rebuild from raw events works only for the last 7 days, and hourly rows (up to 92 days) and daily rows live longer. An error found later is visible and cannot be repaired.
 - `renderedWins`, `renderedRevenue` and the size mismatch counters need a render to be matched with its win, and either can arrive first, so step 3 needs state between batches for pending wins and pending renders. That state adds writes. `renders` does not wait for the win.
 - `renderSize` can be compared with the ad server only for Prebid line items and after correcting for sampling. Subtracting the mismatches removes known differences only: renders with no size, or with a value such as `fluid` or `0x0`, stay in, and a technical size such as `1x1` counts as a difference. The rows do not say which bid size became which render size; that pair can be read only from raw events, for 7 days.
