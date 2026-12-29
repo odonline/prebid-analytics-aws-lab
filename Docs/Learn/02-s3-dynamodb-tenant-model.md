@@ -161,11 +161,12 @@ Run the script [scripts/step02-capability-check.ps1](../../scripts/step02-capabi
 2. Terminal 2, from the repo root:
 
    ```powershell
-   . .\emulator\env.ps1
    .\scripts\step02-capability-check.ps1
    ```
 
-3. Expected: a table with every check `PASS` and the line `13 checks, 0 failed`. If the account printed by the script's guard is not `000000000000`, it stops before touching anything: rerun `env.ps1`.
+3. Expected: a table with every check `PASS` and the line `13 checks, 0 failed`.
+
+The script points the terminal at the emulator by itself. It stops with an error, before creating anything, if the account is not `000000000000` or if `AWS_ENDPOINT_URL_DYNAMODB` or `AWS_ENDPOINT_URL_S3` is set. The guard is the one shared by all the scripts that call the emulator, [scripts/lab-common.ps1](../../scripts/lab-common.ps1) (B2 explains it). At first this script had its own copy, which checked only the account: a copy falls behind, and a guard must not.
 
 Where the script cannot help: TTL deletion and lifecycle expiry need days to observe, so they stay as documented gaps (items 1 and 2 above).
 

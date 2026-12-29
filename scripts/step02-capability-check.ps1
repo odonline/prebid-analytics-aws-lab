@@ -2,11 +2,16 @@
 # local emulator, and prints PASS/FAIL for each. It covers what the fidelity traces did not
 # prove (see Docs/Learn/02-s3-dynamodb-tenant-model.md).
 #
-# Prerequisites: emulator running (emulator/run.ps1) and variables set in THIS terminal:
-#   . .\emulator\env.ps1
+# Prerequisite: emulator running (emulator/run.ps1).
 # Run from the repo root:  .\scripts\step02-capability-check.ps1
 # It creates a temporary bucket and table (names start with "cap-check") and deletes them at the end.
+[CmdletBinding()]
+param()
 
+# Guard first, before anything is created: the emulator must be the target, never real AWS.
+. "$PSScriptRoot\lab-common.ps1"
+
+# lab-common.ps1 sets 'Stop'. Here a failed check must not end the script, or the cleanup would not run.
 $ErrorActionPreference = 'Continue'
 $run = Get-Date -Format 'yyyyMMddHHmmss'
 $bucket = "cap-check-$run"
@@ -31,13 +36,6 @@ function Write-Json([string]$file, $obj) {
     $path = Join-Path $tmp $file
     $obj | ConvertTo-Json -Depth 10 | Set-Content -Path $path -Encoding ascii
     return "file://$($path -replace '\\','/')"
-}
-
-# Guard: the emulator must be the target, never real AWS.
-$who = aws sts get-caller-identity --query Account --output text
-if ($who -ne '000000000000') {
-    Write-Host "Stop: account is '$who', not 000000000000. Run . .\emulator\env.ps1 first." -ForegroundColor Red
-    return
 }
 
 # ---------- S3 ----------
