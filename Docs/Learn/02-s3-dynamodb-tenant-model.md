@@ -822,6 +822,7 @@ For problems with Docker, the emulator or certificates, see [Troubleshooting in 
 | `seed-output is missing` | Nothing was generated, or the folder was deleted | Generate, then load |
 | `the emulator does not hold what was generated`, with `extra` rows | The emulator holds another seed, or an interrupted double count left its rows | Run `step02-double-count.ps1` again if you interrupted it and did not generate again since. Otherwise delete and create the resources, then load |
 | the same message, with `missing` or `different` rows only | A load did not finish, or a row was changed | Load again |
+| `an access pattern did not return what the seed holds` | A `FAIL` line above it: the emulator and the files do not agree, or a query is wrong | Run `step02-seed-load.ps1 -CheckOnly` and follow the row above that matches. If it reports zeros, the data is right: look at the query that failed |
 | `too many calls` | The seed needs more requests than the limit | Generate less data, or pass `-MaxCalls` with the number of the message |
 | `a worker failed` | One of the parallel loads failed | Read the AWS error above it, fix it and load again: loading twice is safe |
 | `Stop: AWS_ENDPOINT_URL_... is set` | That variable would send S3 or DynamoDB calls to another place | `Remove-Item` the variable, as the message says |
