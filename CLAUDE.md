@@ -57,7 +57,7 @@ C4, ADRs) by building a minimal Prebid analytics app with fake data.
 ## Plan (each step ends with a short ADR and updated C4 diagram)
 0. Prerequisites (done)
 1. AWS Emulator in Docker + AWS CLI (done)
-2. S3 and DynamoDB, per-tenant data model
+2. S3 and DynamoDB, per-tenant data model (done)
 3. TypeScript API
 4. CDK
 5. React dashboard
@@ -73,7 +73,7 @@ anomalies, bidder throttling, bid floors, AI analysis.
   emulator/run.ps1 and emulator/env.ps1; lesson in Docs/Learn/01-*.md.
   `aws sts get-caller-identity` verified: account 000000000000.
 - ADR 0001 and C4 for step 1 done (Docs/adr, Docs/c4).
-- Step 2 in progress. Scope decided: replicate the base project's functionality
+- Step 2 done (closed 2026-12-29). Scope decided: replicate the base project's functionality
   on AWS (same dimensions, raw events, tenancy) as a migration exercise; goal
   includes learning scaling and production infrastructure. Mapping approved:
   DynamoDB `Metrics` (hourly and daily counters per site and dimension, TTL on
@@ -82,14 +82,12 @@ anomalies, bidder throttling, bid floors, AI analysis.
 - Part A of lesson 02 done: emulator capability check with the `aws-emulator`
   skill (installed for Claude Code) plus the hand-check script
   scripts/step02-capability-check.ps1 (13 checks, 0 failed on emulator 1.0.1393;
-  gaps left open: TTL and lifecycle deletion, counters with secondary indexes).
+  gaps left open: TTL and lifecycle deletion; B4 tested counters with one
+  secondary index).
   Image rebuilt to 1.0.1393 (latest release at the time).
-- Part B1 (data model design) done and approved: ADR 0002 (Proposed) and C4
-  02 (draft) in Docs. Tables prebid-lab-sites and prebid-lab-metrics, bucket
-  prebid-lab-raw-events. Plan: B2 create-resources scripts, B3 seed generator
-  and loader (no npm packages, no SDK yet), B4 run the access patterns and
-  verify; the ADR becomes Accepted after B4. Pause for approval between
-  sub-parts, and after B3. Run lesson-reviewer when part B closes.
+- Part B1 (data model design) done and approved: ADR 0002 (Accepted) and C4
+  02 in Docs. Tables prebid-lab-sites and prebid-lab-metrics, bucket
+  prebid-lab-raw-events. No npm packages and no AWS SDK until step 3.
 - Emulator image is 1.0.1393; the container is stopped at session end, start
   it with emulator/run.ps1 and set variables with . .\emulator\env.ps1.
 - B2 done: scripts/step02-create-resources.ps1 and step02-delete-resources.ps1
@@ -115,9 +113,11 @@ anomalies, bidder throttling, bid floors, AI analysis.
 - Events of another domain, decided by me: dropped once at the input of the ingestion;
   nothing else checks the domain.
 - B4 done: scripts/step02-access-patterns.ps1 (30 checks), step02-double-count.ps1 and
-  step02-index-counters.ps1, run on the emulator; seed data unchanged. ADR 0002 still
-  Proposed. Pending, from the other session: lab-verifier, migration-parity-reviewer,
-  architecture-reviewer on ADR 0002, lesson-reviewer to close part B.
+  step02-index-counters.ps1, run on the emulator; seed data unchanged. Final reviews:
+  lab-verifier VERIFIED, migration-parity-reviewer EQUIVALENT, architecture-reviewer
+  SOUND, lesson-reviewer READY.
+- ADR 0002 Accepted, approved by me on 2026-12-28, with one point that came from the
+  review: an S3 batch is a group made by the ingestion, not one SDK request (B1.5).
 - Retention, decided by me on 2026-12-27: hourly rows 9 days, those of `global` 92, raw events 7.
   AP10 added: performance by hour of the day, any dates in the last 90 full days for the site
   and 7 for bidders; counters are summed per hour and ratios computed from the sums. The best

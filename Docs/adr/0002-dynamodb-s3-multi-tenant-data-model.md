@@ -1,6 +1,6 @@
 # ADR 0002 - Multi-tenant data model on DynamoDB and S3
 
-- Status: Proposed (the access patterns were verified in B4; becomes Accepted after the last architecture review)
+- Status: Accepted on 2026-12-28 (the access patterns were verified in B4, and the last architecture review found nothing that blocks it)
 - Date: 2026-12-25, revised 2026-12-26 after the architecture and migration parity reviews, and 2026-12-27 (hourly retention, performance by hour of the day, meaning of a batch)
 - Step: 2 (see [lesson 02](../Learn/02-s3-dynamodb-tenant-model.md), Part B)
 

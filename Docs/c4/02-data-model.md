@@ -1,6 +1,6 @@
-# C4 - Step 2: data model on DynamoDB and S3 (draft)
+# C4 - Step 2: data model on DynamoDB and S3
 
-Status: draft. The access patterns were verified in B4; it is confirmed when the ADR is Accepted. Decision: [ADR 0002](../adr/0002-dynamodb-s3-multi-tenant-data-model.md). Step 1 diagrams: [C4 step 1](01-emulator.md).
+Status: confirmed. The access patterns were verified in B4 and the ADR is Accepted. Decision: [ADR 0002](../adr/0002-dynamodb-s3-multi-tenant-data-model.md). Step 1 diagrams: [C4 step 1](01-emulator.md).
 
 ## Level 2 - Containers
 
@@ -8,7 +8,7 @@ The emulator now holds three data stores. The ingestion and query components are
 
 ```mermaid
 C4Container
-  title Containers - data stores on the local emulator (step 2, draft)
+  title Containers - data stores on the local emulator (step 2)
 
   Person(dev, "Developer")
 

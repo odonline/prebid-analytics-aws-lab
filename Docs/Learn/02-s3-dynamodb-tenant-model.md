@@ -2,10 +2,10 @@
 
 Goal: move the analytics data of the base Prebid analytics platform onto S3 and DynamoDB, one tenant (site) at a time, running on the local emulator from lesson 01.
 
-This lesson is written in parts as the step progresses.
+This lesson has two parts:
 
-- Part A (this file, below): check that the emulator supports what the design needs.
-- Part B: the data model (B1), the resource scripts (B2), the seed data (B3) and the access patterns (B4). ADR 0002 stays `Proposed` until its last review.
+- Part A: check that the emulator supports what the design needs.
+- Part B: the data model (B1), the resource scripts (B2), the seed data (B3) and the access patterns (B4). The decision is in [ADR 0002](../adr/0002-dynamodb-s3-multi-tenant-data-model.md).
 
 ## Prerequisites
 
@@ -193,10 +193,10 @@ The skill deletes its corpus clone. The score report and working files stay in a
 
 Part B is split in four sub-parts, each ending with a commit:
 
-- B1 (this section): the design. No commands yet. The decision is recorded as [ADR 0002](../adr/0002-dynamodb-s3-multi-tenant-data-model.md) (status `Proposed`) and a draft diagram in [C4 step 2](../c4/02-data-model.md).
+- B1 (this section): the design. No commands yet. The decision is recorded as [ADR 0002](../adr/0002-dynamodb-s3-multi-tenant-data-model.md) (status `Accepted`) and the diagram is in [C4 step 2](../c4/02-data-model.md).
 - B2: scripts that create the tables, TTL and bucket.
 - B3: fake data generator and loader.
-- B4: run the access patterns and verify the results. The ADR becomes `Accepted` after that and a last architecture review.
+- B4: run the access patterns and verify the results. The ADR stayed `Proposed` until these results and a last architecture review: a design is not a decision to build on until its promises are tested.
 
 ### B1.1 - What we are replacing
 
@@ -830,4 +830,4 @@ For problems with Docker, the emulator or certificates, see [Troubleshooting in 
 
 ## Next
 
-The last reviews of part B, and ADR 0002 becomes `Accepted`. Then step 3: the TypeScript API, starting with the open points of B1.9.
+Step 3: the TypeScript API, starting with the open points of B1.9.
